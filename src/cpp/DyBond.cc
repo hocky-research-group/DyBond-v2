@@ -1,6 +1,8 @@
 #include "DyBond.h"
 #include <hoomd/HOOMDMath.h>
 #include <hoomd/RandomNumbers.h>
+#include <algorithm>
+#include <tuple>
 #ifdef ENABLE_HIP
 #include "DyBond.cuh"
 #include "hip/hip_runtime.h"
@@ -171,10 +173,12 @@ void DyBond<bond_class>::findBondsToMake(std::vector<std::pair<idx, idx>>& toAdd
         {
         // Every free, compatible pair inside the window gets its own trial, keyed by
         // the time step and the sorted pair of tags. Each accepted pair also draws a
-        // priority from the same stream; a site keeps its lowest-priority accepted
-        // pair, and a bond forms where both ends keep the same pair. The outcome is
-        // independent of particle order and matches the GPU path pair for pair.
-        std::vector<Scalar> cand_priority(N, Scalar(2.0));
+        // priority from the same stream. Accepted pairs are claimed in order of
+        // (priority, lower tag, higher tag), each one forming a bond if both of its
+        // sites are still free. The outcome is independent of particle order and
+        // equals the GPU path, which reaches the same matching by rounds of mutual
+        // choice.
+        std::vector<std::tuple<Scalar, idx, idx>> accepted;
         for (idx i = 0; i < shuffled_particles.size(); i++)
             {
             idx tagA = shuffled_particles[i];
@@ -239,30 +243,21 @@ void DyBond<bond_class>::findBondsToMake(std::vector<std::pair<idx, idx>>& toAdd
                     {
                     continue;
                     }
-                Scalar priority = uniform(rng);
-                if (priority < cand_priority[tagA])
-                    {
-                    cand_priority[tagA] = priority;
-                    cand_partner[tagA] = tagB;
-                    }
-                if (priority < cand_priority[tagB])
-                    {
-                    cand_priority[tagB] = priority;
-                    cand_partner[tagB] = tagA;
-                    }
+                accepted.emplace_back(uniform(rng), lo, hi);
                 }
             }
-        for (idx i = 0; i < shuffled_particles.size(); i++)
+        std::sort(accepted.begin(), accepted.end());
+        for (const auto& edge : accepted)
             {
-            idx tagA = shuffled_particles[i];
-            idx tagB = cand_partner[tagA];
-            if (tagB == 0xffffffff || tagB < tagA || cand_partner[tagB] != tagA)
+            idx lo = std::get<1>(edge);
+            idx hi = std::get<2>(edge);
+            if (h_bondRanks.data[lo] > 0 || h_bondRanks.data[hi] > 0)
                 {
                 continue;
                 }
-            h_bondRanks.data[tagA] = 1;
-            h_bondRanks.data[tagB] = 1;
-            toAddPairs.push_back(std::pair<idx, idx>(tagA, tagB));
+            h_bondRanks.data[lo] = 1;
+            h_bondRanks.data[hi] = 1;
+            toAddPairs.push_back(std::pair<idx, idx>(lo, hi));
             }
         return;
         }
@@ -742,17 +737,34 @@ void DyBondGPU<bond_type>::findBondsToMake(std::vector<std::pair<idx, idx>>& toA
 
     if (m_flag_all_pairs)
         {
-        // Per-pair trials, then bonds where both ends kept the same accepted pair.
-        gpu_dybond_pair_trials<bond_type>(m_dybondParticleTags.size(), d_particlePositions.data,
-                                          d_particleIndices.data, d_particleTags.data,
-                                          d_numNeighbors.data, d_neighbors.data,
-                                          d_neighborOffset.data, d_bondRanks.data, d_molTags.data,
-                                          d_dybondParticleTags.data, d_dybond_params, box,
-                                          d_properties.data, translational_dof, timestep,
-                                          d_cand_partner.data, 256, m_stream);
-        gpu_dybond_mutual_match(m_dybondParticleTags.size(), d_dybondParticleTags.data,
-                                d_cand_partner.data, d_bondRanks.data, d_bondsToMake.data,
-                                d_numBondsToMake.data, 256, m_stream);
+        // Rounds of per-pair trials among the sites still free, each forming the
+        // bonds where both ends kept the same accepted pair, until a round forms
+        // none. The trials are keyed by time step and pair, so every round sees the
+        // same accepted pairs and priorities, and the rounds end in the matching the
+        // CPU path builds by claiming accepted pairs in priority order.
+        idx made = 0;
+        while (true)
+            {
+            gpu_dybond_pair_trials<bond_type>(m_dybondParticleTags.size(), d_particlePositions.data,
+                                              d_particleIndices.data, d_particleTags.data,
+                                              d_numNeighbors.data, d_neighbors.data,
+                                              d_neighborOffset.data, d_bondRanks.data, d_molTags.data,
+                                              d_dybondParticleTags.data, d_dybond_params, box,
+                                              d_properties.data, translational_dof, timestep,
+                                              d_cand_partner.data, 256, m_stream);
+            gpu_dybond_mutual_match(m_dybondParticleTags.size(), d_dybondParticleTags.data,
+                                    d_cand_partner.data, d_bondRanks.data, d_bondsToMake.data,
+                                    d_numBondsToMake.data, 256, m_stream);
+            idx count = 0;
+            hipMemcpyAsync(&count, d_numBondsToMake.data, sizeof(idx), hipMemcpyDeviceToHost,
+                           m_stream);
+            hipStreamSynchronize(m_stream);
+            if (count == made)
+                {
+                break;
+                }
+            made = count;
+            }
         hipMemcpyAsync(m_numBondsToMake_host, d_numBondsToMake.data, sizeof(idx),
                        hipMemcpyDeviceToHost, m_stream);
         }

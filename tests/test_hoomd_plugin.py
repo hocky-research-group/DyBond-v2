@@ -591,6 +591,90 @@ def test_bonds_break_only_inside_the_reaction_window(device_id, device):
     assert pairs["below_rmin"] in present, f"[{device_id}] bond below rmin broke"
 
 
+@pytest.mark.parametrize("device_id,device", _available_devices())
+def test_accepted_pairs_form_a_maximal_matching(device_id, device):
+    """No accepted pair is dropped while both of its sites remain free.
+
+    Each square has alternating A and B corners, so its four sides are four
+    candidate pairs and its diagonals are out of reach. With P_on = 1 every side
+    is accepted in the first sweep. Resolving the accepted sides in priority
+    order bonds the first side, discards the two sides it touches, and then
+    bonds the opposite side, whose sites are still free: every square ends the
+    sweep with two bonds, whatever the priorities.
+    """
+    side, spacing = 4, 4.0
+    L = side * spacing
+    corners = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], float)
+    origins = (np.array(list(itertools.product(range(side), repeat=3)), float)
+               + 0.5) * spacing - L / 2
+    pos = (origins[:, None, :] + corners[None, :, :]).reshape(-1, 3)
+    n_squares = len(origins)
+    sim, cell, thermo, n, dt = _make_sim(
+        pos, [0, 1, 0, 1] * n_squares, ["A", "B"], ["A-B"], L, seed=41,
+        frozen=True, device=device)
+    cs = 1
+    bonder = DyBond(hoomd.trigger.Periodic(cs), cell, thermo)
+    bonder.set_params(bond_type="A-B", A="A", B="B", nondybonds=0, r0=1.0,
+                      rmin=0.5, rmax=1.3, kspring=100.0, flag_temperature=0,
+                      flag_force=0, flag_metropolis=0, Tmelt=1.6, alpha=200.0,
+                      kon_init=1.0, kon_melt=0.0, koff_init=0.0, koff_melt=0.0,
+                      checksteps=cs, dt=1.0,
+                      particle_clusterids=" ".join(str(i) for i in range(n)),
+                      self_avoiding=0, userseed=19)
+    sim.operations.updaters.append(bonder)
+    sim.run(1)
+
+    groups = np.asarray(sim.state.get_snapshot().bonds.group)
+    per_square = np.bincount(groups[:, 0] // 4, minlength=n_squares)
+    short = int((per_square < 2).sum())
+    assert short == 0, f"[{device_id}] {short} of {n_squares} squares hold one bond"
+
+
+def _two_updater_sim(second_pair):
+    """Two dynamic-bond updaters on one CPU simulation, the first binding A-B.
+
+    Returns the simulation with both updaters appended and not yet attached;
+    ``second_pair`` names the types the second updater binds.
+    """
+    types = ["A", "B", "C", "D"]
+    pos = np.array([[-3.0, 0.0, 0.0], [-2.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]])
+    a, b = second_pair
+    bond_types = ["A-B", f"{a}-{b}"]
+    sim, cell, thermo, n, dt = _make_sim(
+        pos, [0, 1, 2, 3], types, bond_types, 12.0, seed=43, frozen=True,
+        device=hoomd.device.CPU)
+    common = dict(nondybonds=0, r0=1.0, rmin=0.5, rmax=1.3, kspring=100.0,
+                  flag_temperature=0, flag_force=0, flag_metropolis=0, Tmelt=1.6,
+                  alpha=200.0, kon_init=0.5, kon_melt=0.0, koff_init=0.1,
+                  koff_melt=0.0, checksteps=1, dt=1.0,
+                  particle_clusterids=" ".join(str(i) for i in range(n)),
+                  self_avoiding=0, userseed=23)
+    for bond_type, (x, y) in [("A-B", ("A", "B")), (f"{a}-{b}", (a, b))]:
+        bonder = DyBond(hoomd.trigger.Periodic(1), cell, thermo)
+        bonder.set_params(bond_type=bond_type, A=x, B=y, **common)
+        sim.operations.updaters.append(bonder)
+    return sim
+
+
+def test_updaters_sharing_a_reactive_type_are_refused():
+    """Each updater tracks occupancy only for the bonds it makes.
+
+    Two updaters that both bind type A would each see an A site as free while
+    the other holds it, so A could carry two dynamic bonds. Attaching the
+    second updater must fail and name the shared type.
+    """
+    sim = _two_updater_sim(("A", "C"))
+    with pytest.raises(ValueError, match=r"\['A'\]"):
+        sim.run(1)
+
+
+def test_updaters_on_disjoint_types_run_together():
+    """Updaters whose reactive types do not overlap remain a valid setup."""
+    sim = _two_updater_sim(("C", "D"))
+    sim.run(20)
+    assert sim.timestep == 20
+
+
 def _bond_history_on(device, n_checks=20):
     """Dynamic-bond sets over time for a frozen random A/B mixture.
 

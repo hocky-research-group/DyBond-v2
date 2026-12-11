@@ -853,7 +853,7 @@ __global__ void gpu_dybond_pair_trials_kernel(unsigned int num_dybond_particles,
     // compatible pair inside the window gets its own trial, keyed by the time step
     // and the sorted pair of tags, so both ends of a pair reach the same decision.
     // Each accepted pair draws a priority from the same stream, and the site keeps
-    // its lowest-priority accepted partner.
+    // the accepted partner of lowest priority, ties going to the lower tag.
     unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= num_dybond_particles)
         return;
@@ -922,7 +922,7 @@ __global__ void gpu_dybond_pair_trials_kernel(unsigned int num_dybond_particles,
         if (uniform(rng) >= P)
             continue;
         Scalar priority = uniform(rng);
-        if (priority < best_priority)
+        if (priority < best_priority || (priority == best_priority && j_tag < best_tag))
             {
             best_priority = priority;
             best_tag = j_tag;

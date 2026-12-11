@@ -195,7 +195,35 @@ class DyBondUpdater(operation.Updater):
         for (a, b) in spec.names:
             self.specs[(a, b)] = spec
 
+    def _claim_reactive_types(self):
+        '''
+        Registers this updater's reactive particle types with the simulation.
+
+        Each updater tracks site occupancy only for the bonds it makes, so two
+        updaters binding the same particle type could both bond one site.
+
+        Raises:
+            ValueError: another updater attached to the same simulation already
+                binds one of this updater's reactive types.
+        '''
+        mine = {name for bond in self.dybonds for pair in bond.names for name in pair}
+        claims = self._simulation.__dict__.setdefault('_dybond_reactive_types', {})
+        for other, types in claims.items():
+            shared = mine & types
+            if other != id(self) and shared:
+                raise ValueError(
+                    f"DyBondUpdaters share reactive particle type(s) {sorted(shared)}; "
+                    "put every reaction on these types in one DyBondUpdater")
+        claims[id(self)] = mine
+
+    def _detach_hook(self):
+        '''Releases this updater's reactive particle types.'''
+        sim = getattr(self, '_simulation', None)
+        if sim is not None:
+            sim.__dict__.get('_dybond_reactive_types', {}).pop(id(self), None)
+
     def _attach_hook(self):
+        self._claim_reactive_types()
         # initialize the reflected c++ class
         self.nlist._attach(self._simulation)
         self.thermo._attach(self._simulation)
