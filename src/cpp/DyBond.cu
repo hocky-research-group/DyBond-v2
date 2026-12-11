@@ -60,6 +60,10 @@ __global__ void gpu_try_breaks_with_force_kernel(const idx numBonds,
         Scalar3 delta_r
             = box.minImage(make_scalar3(a_pos.x - b_pos.x, a_pos.y - b_pos.y, a_pos.z - b_pos.z));
         Scalar dist_sq = delta_r.x * delta_r.x + delta_r.y * delta_r.y + delta_r.z * delta_r.z;
+        // Only a pair the forward move could have formed may break.
+        Scalar dist = sqrt(dist_sq);
+        if (!(dist > d_params->rmin && dist < d_params->rmax))
+            return;
 
         Scalar force_divr = Scalar(0.0);
         Scalar bond_eng = Scalar(0.0);
@@ -136,13 +140,16 @@ __global__ void gpu_try_breaks_kernel(idx numBonds,
                                        const idx* d_bondTags,
                                        const idx* d_bondIndices,
                                        const group_storage<2>* d_bondPairs,
+                                       const idx* d_particleIndices,
+                                       const Scalar4* d_particlePositions,
                                        idx* d_bond_ranks,
                                        int4* d_bondsToBreak,
                                        idx* d_numBondsToBreak,
                                        uint64_t timestep,
                                        const Scalar* d_properties,
                                        Scalar translational_dof,
-                                       const DyBondParams<bond_class>* d_params)
+                                       const DyBondParams<bond_class>* d_params,
+                                       const BoxDim box)
     {
     idx i = blockIdx.x * blockDim.x + threadIdx.x;
 
@@ -169,6 +176,15 @@ __global__ void gpu_try_breaks_kernel(idx numBonds,
         idx tagA = bond_pair.tag[0];
         idx tagB = bond_pair.tag[1];
 
+        // Only a pair the forward move could have formed may break.
+        Scalar4 a_pos = d_particlePositions[d_particleIndices[tagA]];
+        Scalar4 b_pos = d_particlePositions[d_particleIndices[tagB]];
+        Scalar3 delta_r
+            = box.minImage(make_scalar3(a_pos.x - b_pos.x, a_pos.y - b_pos.y, a_pos.z - b_pos.z));
+        Scalar dist = sqrt(delta_r.x * delta_r.x + delta_r.y * delta_r.y + delta_r.z * delta_r.z);
+        if (!(dist > d_params->rmin && dist < d_params->rmax))
+            return;
+
         RandomGenerator rng(Seed(d_params->unbonding_rng_identifier, timestep, d_params->seed),
                             Counter(tagA < tagB ? tagA : tagB, tagA < tagB ? tagB : tagA));
         UniformDistribution<Scalar> uniform(0, 1);
@@ -189,6 +205,8 @@ hipError_t gpu_try_breaks(const idx& numBonds,
                           const idx* d_bondTags,
                           const idx* d_bondIndices,
                           const group_storage<2>* d_bondPairs,
+                          const idx* d_particleIndices,
+                          const Scalar4* d_particlePositions,
                           idx* d_bond_ranks,
                           int4* d_bondsToBreak,
                           idx* d_numBondsToBreak,
@@ -196,6 +214,7 @@ hipError_t gpu_try_breaks(const idx& numBonds,
                           const Scalar* d_properties,
                           Scalar translational_dof,
                           const DyBondParams<bond_class>* d_params,
+                          BoxDim box,
                           hipStream_t stream)
     {
     int block_size = 256;
@@ -215,13 +234,16 @@ hipError_t gpu_try_breaks(const idx& numBonds,
                        d_bondTags,
                        d_bondIndices,
                        d_bondPairs,
+                       d_particleIndices,
+                       d_particlePositions,
                        d_bond_ranks,
                        d_bondsToBreak,
                        d_numBondsToBreak,
                        timestep,
                        d_properties,
                        translational_dof,
-                       d_params);
+                       d_params,
+                       box);
     return hipSuccess;
     }
 
@@ -560,6 +582,8 @@ template hipError_t gpu_try_breaks<md::EvaluatorBondFENE>(const idx& numBonds,
                                                          const idx* d_bondTags,
                                                          const idx* d_bondIndices,
                                                          const group_storage<2>* d_bondPairs,
+                                                         const idx* d_particleIndices,
+                                                         const Scalar4* d_particlePositions,
                                                          idx* d_bond_ranks,
                                                          int4* d_bondsToBreak,
                                                          idx* d_numBondsToBreak,
@@ -567,11 +591,14 @@ template hipError_t gpu_try_breaks<md::EvaluatorBondFENE>(const idx& numBonds,
                                                          const Scalar* d_properties,
                                                          Scalar translational_dof,
                                                          const DyBondParams<md::EvaluatorBondFENE>* d_params,
+                                                         BoxDim box,
                                                          hipStream_t stream);
 template hipError_t gpu_try_breaks<md::EvaluatorBondHarmonic>(const idx& numBonds,
                                                              const idx* d_bondTags,
                                                              const idx* d_bondIndices,
                                                              const group_storage<2>* d_bondPairs,
+                                                             const idx* d_particleIndices,
+                                                             const Scalar4* d_particlePositions,
                                                              idx* d_bond_ranks,
                                                              int4* d_bondsToBreak,
                                                              idx* d_numBondsToBreak,
@@ -579,11 +606,14 @@ template hipError_t gpu_try_breaks<md::EvaluatorBondHarmonic>(const idx& numBond
                                                              const Scalar* d_properties,
                                                              Scalar translational_dof,
                                                              const DyBondParams<md::EvaluatorBondHarmonic>* d_params,
+                                                             BoxDim box,
                                                              hipStream_t stream);
 template hipError_t gpu_try_breaks<md::EvaluatorBondTether>(const idx& numBonds,
                                                            const idx* d_bondTags,
                                                            const idx* d_bondIndices,
                                                            const group_storage<2>* d_bondPairs,
+                                                           const idx* d_particleIndices,
+                                                           const Scalar4* d_particlePositions,
                                                            idx* d_bond_ranks,
                                                            int4* d_bondsToBreak,
                                                            idx* d_numBondsToBreak,
@@ -591,6 +621,7 @@ template hipError_t gpu_try_breaks<md::EvaluatorBondTether>(const idx& numBonds,
                                                            const Scalar* d_properties,
                                                            Scalar translational_dof,
                                                            const DyBondParams<md::EvaluatorBondTether>* d_params,
+                                                           BoxDim box,
                                                            hipStream_t stream);
 
 template hipError_t gpu_try_breaks_with_force<md::EvaluatorBondFENE, 2>(const idx& numBonds,

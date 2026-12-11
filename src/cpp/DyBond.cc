@@ -59,17 +59,21 @@ void DyBond<bond_class>::findBondsToBreak(set<idx>& toRemoveTag,
         BondData::members_t bond_pair = h_bondPairs.data[bond_index];
         idx tagA = bond_pair.tag[0];
         idx tagB = bond_pair.tag[1];
+        idx a_idx = h_particleIndices.data[tagA];
+        idx b_idx = h_particleIndices.data[tagB];
+        Scalar4 a_pos = h_particlePositions.data[a_idx];
+        Scalar4 b_pos = h_particlePositions.data[b_idx];
+        Scalar3 delta_r = box.minImage(
+            make_scalar3(a_pos.x - b_pos.x, a_pos.y - b_pos.y, a_pos.z - b_pos.z));
+        Scalar dist_sq = delta_r.x * delta_r.x + delta_r.y * delta_r.y + delta_r.z * delta_r.z;
+        Scalar dist = sqrt(dist_sq);
+        // Only a pair the forward move could have formed may break.
+        if (!(dist > m_rmin && dist < m_rmax))
+            {
+            continue;
+            }
         if (m_flag_force)
             {
-            idx a_idx = h_particleIndices.data[tagA];
-            idx b_idx = h_particleIndices.data[tagB];
-
-            Scalar4 a_pos = h_particlePositions.data[a_idx];
-            Scalar4 b_pos = h_particlePositions.data[b_idx];
-            Scalar3 delta_r = box.minImage(
-                make_scalar3(a_pos.x - b_pos.x, a_pos.y - b_pos.y, a_pos.z - b_pos.z));
-            Scalar dist_sq = delta_r.x * delta_r.x + delta_r.y * delta_r.y + delta_r.z * delta_r.z;
-
             Scalar force_divr = Scalar(0.0);
             Scalar bond_eng = Scalar(0.0);
             bond_class eval(dist_sq, m_bond_params);
@@ -525,10 +529,19 @@ void DyBondGPU<bond_type>::findBondsToBreak(set<idx>& toRemoveTag,
         ArrayHandle<BondData::members_t> d_bondPairs(bond_data->getMembersArray(),
                                                      access_location::device,
                                                      access_mode::read);
+        ArrayHandle<idx> d_particleIndices(pdata->getRTags(),
+                                           access_location::device,
+                                           access_mode::read);
+        ArrayHandle<Scalar4> d_particlePositions(pdata->getPositions(),
+                                                 access_location::device,
+                                                 access_mode::read);
+        BoxDim box = pdata->getBox();
         gpu_try_breaks<bond_type>(numBonds,
                                   d_bondTags.data,
                                   d_bondIndices.data,
                                   d_bondPairs.data,
+                                  d_particleIndices.data,
+                                  d_particlePositions.data,
                                   d_bond_ranks.data,
                                   d_bondsToBreak.data,
                                   d_numBondsToBreak.data,
@@ -536,6 +549,7 @@ void DyBondGPU<bond_type>::findBondsToBreak(set<idx>& toRemoveTag,
                                   d_properties.data,
                                   translational_dof,
                                   d_dybond_params,
+                                  box,
                                   m_stream);
         }
     hipMemcpyAsync(m_numBondsToBreak_host, d_numBondsToBreak.data, sizeof(idx), hipMemcpyDeviceToHost, m_stream);

@@ -70,6 +70,8 @@ hipError_t gpu_try_breaks(const idx& numBonds,
                           const idx* d_bondTags,
                           const idx* d_bondIndices,
                           const group_storage<2>* d_bondPairs,
+                          const idx* d_particleIndices,
+                          const Scalar4* d_particlePositions,
                           idx* d_bond_ranks,
                           int4* d_bondsToBreak,
                           idx* d_numBondsToBreak,
@@ -77,6 +79,7 @@ hipError_t gpu_try_breaks(const idx& numBonds,
                           const Scalar* d_properties,
                           Scalar translational_dof,
                           const DyBondParams<bond_class>* d_params,
+                          BoxDim box,
                           hipStream_t stream = 0);
 
 template<class bond_class>

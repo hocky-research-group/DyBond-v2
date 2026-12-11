@@ -399,6 +399,48 @@ def test_ABCD_competition_matches_ideal_ratio():
     assert abs((measured[3] / measured[2]) / (ideal[3] / ideal[2]) - 1) < 0.12
 
 
+@pytest.mark.parametrize("device_id,device", _available_devices())
+def test_bonds_break_only_inside_the_reaction_window(device_id, device):
+    """A bond can break only where the same pair could have formed it.
+
+    Formation requires rmin < r < rmax. Breaking a bond outside that window would
+    remove bonded configurations that no forward move can restore, so the bonded
+    and unbonded populations would no longer be related by the per-pair
+    equilibrium constant. Three frozen bonded pairs sit beyond rmax, inside the
+    window, and below rmin; with no re-formation and a large P_off only the pair
+    inside the window may break.
+    """
+    seps = {"beyond_rmax": 1.5, "inside": 1.0, "below_rmin": 0.6}
+    pos, pairs = [], {}
+    for k, (name, r) in enumerate(seps.items()):
+        x0 = -6.0 + 6.0 * k
+        pairs[name] = frozenset((len(pos), len(pos) + 1))
+        pos += [[x0, 0.0, 0.0], [x0 + r, 0.0, 0.0]]
+    pos = np.array(pos)
+    sim, cell, thermo, n, dt = _make_sim(
+        pos, [0, 1] * len(seps), ["A", "B"], ["A-B"], 24.0, seed=31,
+        frozen=True, device=device,
+        static_bonds=[(0, tuple(p)) for p in pairs.values()])
+
+    cs = 1
+    bonder = DyBond(hoomd.trigger.Periodic(cs), cell, thermo)
+    bonder.set_params(bond_type="A-B", A="A", B="B", nondybonds=0, r0=1.0,
+                      rmin=0.8, rmax=1.3, kspring=100.0, flag_temperature=0,
+                      flag_force=0, flag_metropolis=0, Tmelt=1.6, alpha=200.0,
+                      kon_init=0.0, kon_melt=0.0, koff_init=0.2, koff_melt=0.0,
+                      checksteps=cs, dt=1.0,
+                      particle_clusterids=" ".join(str(i) for i in range(n)),
+                      self_avoiding=0, userseed=13)
+    sim.operations.updaters.append(bonder)
+    sim.run(200)  # survival of a breakable pair: 0.8**200
+
+    groups = np.asarray(sim.state.get_snapshot().bonds.group)
+    present = {frozenset(map(int, g)) for g in groups}
+    assert pairs["inside"] not in present, f"[{device_id}] in-window bond never broke"
+    assert pairs["beyond_rmax"] in present, f"[{device_id}] bond beyond rmax broke"
+    assert pairs["below_rmin"] in present, f"[{device_id}] bond below rmin broke"
+
+
 def test_ABCD_dynamic_competition_rearranges():
     """Moving A/B/C/D soup at low epsilon: bonds form, break and swap partners
     constantly. This is the dynamic counterpart of the frozen test -- here the
