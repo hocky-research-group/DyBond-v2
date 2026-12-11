@@ -40,6 +40,7 @@ class DyBondBase
     void setSelfAvoidingFlag(bool flag);
     void setForceParams(Scalar a);
     void setNearestNeighborFlag(bool flag);
+    void setAllPairsFlag(bool flag);
     void setR0(Scalar r0);
     long unsigned int getNumBonds();
     virtual void setGPUStruct() {};
@@ -110,6 +111,12 @@ class DyBondBase
     /// the CPU and GPU candidate searches.
     bool m_flag_self_avoiding = true;
     bool m_flag_nearest_neighbor = true;
+    /// Give every free pair inside [rmin, rmax] its own formation trial, so a site
+    /// with m candidate partners binds at m times the single-pair rate, as the
+    /// per-pair two-state model requires. Accepted pairs that share a site are
+    /// resolved by a priority drawn from the pair's own random stream. When off,
+    /// each free site proposes a single partner (nearest r0, or first found).
+    bool m_flag_all_pairs = true;
     Scalar m_r0 = 1.0;
 
     bool m_flag_temperature = false;

@@ -10,6 +10,7 @@ Dynamic Bonding plugin for **HOOMD-blue v7**. This repository contains updates t
 
 ### Key Features
 - **Dynamic Bond Formation & Cleavage**: Define bond-forming and bond-breaking rates ($k_{\text{on}}$, $k_{\text{off}}$) and range limitations ($r_{\text{min}}$, $r_{\text{max}}$).
+- **Per-Pair Trials**: with `DyBondUpdater(..., allPairs=True)` (the default), every free pair inside $[r_{\text{min}}, r_{\text{max}}]$ gets its own formation trial, so a site with $m$ candidate partners binds at $m$ times the single-pair rate, as the per-pair two-state model requires. Accepted pairs that share a site are resolved by a priority drawn from each pair's own random stream, so the CPU and GPU paths form the same bonds. With `allPairs=False` each free site proposes a single partner, chosen by `nearestNeighbor`. A bond can break only while its length lies inside the window in which it could have formed.
 - **Self-Avoidance**: `selfAvoidFlag` (default `True`) excludes candidate partners belonging to the same molecule, where molecules are traced from the *static* bond topology when the updater is configured. Set it to `False` to permit intramolecular bonding, which is how loop defects form in a network of multi-arm building blocks. The flag is honored identically by the CPU and GPU candidate searches.
 - **HOOMD-blue 7 Compatibility**: Full compatibility with the `hoomd.Simulation` workflow, triggers, and operations API.
 - **GPU Acceleration**: Native GPU-accelerated bonding checks and event compaction built using CUDA/HIP.

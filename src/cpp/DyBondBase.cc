@@ -178,6 +178,12 @@ void DyBondBase::setNearestNeighborFlag(bool flag)
     m_gpu_params_dirty = true;
     }
 
+void DyBondBase::setAllPairsFlag(bool flag)
+    {
+    m_flag_all_pairs = flag;
+    m_gpu_params_dirty = true;
+    }
+
 void DyBondBase::setR0(Scalar r0)
     {
     m_r0 = r0;
@@ -204,6 +210,7 @@ void export_DyBondBase(pybind11::module& m)
         .def("getNumBonds", &DyBondBase::getNumBonds)
         .def("setSelfAvoidingFlag", &DyBondBase::setSelfAvoidingFlag)
         .def("setNearestNeighborFlag", &DyBondBase::setNearestNeighborFlag)
+        .def("setAllPairsFlag", &DyBondBase::setAllPairsFlag)
         .def("setR0", &DyBondBase::setR0);
     }
     } // namespace detail

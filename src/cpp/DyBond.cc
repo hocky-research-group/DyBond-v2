@@ -167,6 +167,106 @@ void DyBond<bond_class>::findBondsToMake(std::vector<std::pair<idx, idx>>& toAdd
     std::vector<Scalar> cand_dist(N, 0.0);
     std::vector<Scalar> cand_rsq(N, 0.0);
 
+    if (m_flag_all_pairs)
+        {
+        // Every free, compatible pair inside the window gets its own trial, keyed by
+        // the time step and the sorted pair of tags. Each accepted pair also draws a
+        // priority from the same stream; a site keeps its lowest-priority accepted
+        // pair, and a bond forms where both ends keep the same pair. The outcome is
+        // independent of particle order and matches the GPU path pair for pair.
+        std::vector<Scalar> cand_priority(N, Scalar(2.0));
+        for (idx i = 0; i < shuffled_particles.size(); i++)
+            {
+            idx tagA = shuffled_particles[i];
+            if (h_bondRanks.data[tagA] > 0)
+                {
+                continue;
+                }
+            idx a_idx = h_particleIndices.data[tagA];
+            Scalar4 a_pos = h_particlePositions.data[a_idx];
+            unsigned int typeA = __scalar_as_int(a_pos.w);
+            idx n_neigh = h_numNeighbors.data[a_idx];
+            size_t my_offset = h_neighborOffset.data[a_idx];
+            for (idx j = 0; j < n_neigh; j++)
+                {
+                idx b_idx = h_neighbors.data[my_offset + j];
+                idx tagB = h_particleTags.data[b_idx];
+                // A half list holds each pair once; a full list holds it from both ends.
+                if (full_storage && tagB < tagA)
+                    {
+                    continue;
+                    }
+                if (h_bondRanks.data[tagB] > 0)
+                    {
+                    continue;
+                    }
+                if (m_flag_self_avoiding && h_molTags.data[tagA] == h_molTags.data[tagB])
+                    {
+                    continue;
+                    }
+                Scalar4 b_pos = h_particlePositions.data[b_idx];
+                unsigned int typeB = __scalar_as_int(b_pos.w);
+                std::pair<idx, idx> sorted_type_pair(typeA < typeB ? typeA : typeB,
+                                                     typeA < typeB ? typeB : typeA);
+                if (m_particleType_pairs.find(sorted_type_pair) == m_particleType_pairs.end())
+                    {
+                    continue;
+                    }
+                Scalar3 delta_r = box.minImage(
+                    make_scalar3(a_pos.x - b_pos.x, a_pos.y - b_pos.y, a_pos.z - b_pos.z));
+                Scalar rsq = delta_r.x * delta_r.x + delta_r.y * delta_r.y + delta_r.z * delta_r.z;
+                Scalar dist = sqrt(rsq);
+                if (!(dist > m_rmin && dist < m_rmax))
+                    {
+                    continue;
+                    }
+                Scalar P = Pon;
+                if (m_flag_metropolis)
+                    {
+                    Scalar force_divr = Scalar(0.0);
+                    Scalar bond_eng = Scalar(0.0);
+                    bond_class eval(rsq, m_bond_params);
+                    eval.evalForceAndEnergy(force_divr, bond_eng);
+                    P *= exp(-bond_eng / temp);
+                    }
+                idx lo = tagA < tagB ? tagA : tagB;
+                idx hi = tagA < tagB ? tagB : tagA;
+                RandomGenerator rng(
+                    Seed(BONDING_RNG_IDENTIFIER + m_instance_number, timestep, m_seed),
+                    Counter(lo, hi));
+                UniformDistribution<Scalar> uniform(0, 1);
+                if (uniform(rng) >= P)
+                    {
+                    continue;
+                    }
+                Scalar priority = uniform(rng);
+                if (priority < cand_priority[tagA])
+                    {
+                    cand_priority[tagA] = priority;
+                    cand_partner[tagA] = tagB;
+                    }
+                if (priority < cand_priority[tagB])
+                    {
+                    cand_priority[tagB] = priority;
+                    cand_partner[tagB] = tagA;
+                    }
+                }
+            }
+        for (idx i = 0; i < shuffled_particles.size(); i++)
+            {
+            idx tagA = shuffled_particles[i];
+            idx tagB = cand_partner[tagA];
+            if (tagB == 0xffffffff || tagB < tagA || cand_partner[tagB] != tagA)
+                {
+                continue;
+                }
+            h_bondRanks.data[tagA] = 1;
+            h_bondRanks.data[tagB] = 1;
+            toAddPairs.push_back(std::pair<idx, idx>(tagA, tagB));
+            }
+        return;
+        }
+
     // Phase 1: Candidate Search
     for (idx i = 0; i < shuffled_particles.size(); i++)
         {
@@ -403,6 +503,7 @@ template<class bond_type> void DyBondGPU<bond_type>::setGPUStruct()
     m_dybond_params.rmax = m_rmax;
     m_dybond_params.metropolisFlag = m_flag_metropolis;
     m_dybond_params.nearestNeighborFlag = m_flag_nearest_neighbor;
+    m_dybond_params.allPairsFlag = m_flag_all_pairs;
     m_dybond_params.r0 = m_r0;
 
     m_dybond_params.forceFlag = m_flag_force;
@@ -638,32 +739,51 @@ void DyBondGPU<bond_type>::findBondsToMake(std::vector<std::pair<idx, idx>>& toA
     hipMemcpyAsync(d_n_prop.data, &zero, sizeof(idx), hipMemcpyHostToDevice, m_stream);
     hipMemcpyAsync(d_numBondsToMake.data, &zero, sizeof(idx), hipMemcpyHostToDevice, m_stream);
 
-    // 1. Candidate search
-    gpu_dybond_candidates<bond_type>(N, m_dybondParticleTags.size(), d_particlePositions.data, d_particleIndices.data, d_particleTags.data,
-                                     d_numNeighbors.data, d_neighbors.data, d_neighborOffset.data,
-                                     d_bondRanks.data, d_molTags.data, d_dybondParticleTags.data, d_dybond_params, box,
-                                     d_cand_partner.data, d_cand_dist.data, 256, m_stream);
-
-    // 2. Lock-free mutual exclusion matching
-    gpu_dybond_bind_match(m_dybondParticleTags.size(), d_dybondParticleTags.data, d_cand_partner.data,
-                          d_bondRanks.data, d_prop_from.data, d_prop_to.data, d_n_prop.data, 256, m_stream);
-
-    // Copy n_prop back to host to see if we need to call accept kernel
-    idx n_prop = 0;
-    hipMemcpyAsync(&n_prop, d_n_prop.data, sizeof(idx), hipMemcpyDeviceToHost, m_stream);
-    hipStreamSynchronize(m_stream);
-
-    if (n_prop > 0)
+    if (m_flag_all_pairs)
         {
-        if (n_prop > N) n_prop = N;
-        // 3. Probability & kinetics evaluation (accept/reject)
-        gpu_dybond_bind_accept<bond_type>(n_prop, m_dybondParticleTags.size(), d_prop_from.data, d_prop_to.data, d_cand_dist.data,
-                                          d_bondRanks.data, d_properties.data, translational_dof,
-                                          d_dybond_params, timestep, d_bondsToMake.data, d_numBondsToMake.data,
-                                          256, m_stream);
+        // Per-pair trials, then bonds where both ends kept the same accepted pair.
+        gpu_dybond_pair_trials<bond_type>(m_dybondParticleTags.size(), d_particlePositions.data,
+                                          d_particleIndices.data, d_particleTags.data,
+                                          d_numNeighbors.data, d_neighbors.data,
+                                          d_neighborOffset.data, d_bondRanks.data, d_molTags.data,
+                                          d_dybondParticleTags.data, d_dybond_params, box,
+                                          d_properties.data, translational_dof, timestep,
+                                          d_cand_partner.data, 256, m_stream);
+        gpu_dybond_mutual_match(m_dybondParticleTags.size(), d_dybondParticleTags.data,
+                                d_cand_partner.data, d_bondRanks.data, d_bondsToMake.data,
+                                d_numBondsToMake.data, 256, m_stream);
+        hipMemcpyAsync(m_numBondsToMake_host, d_numBondsToMake.data, sizeof(idx),
+                       hipMemcpyDeviceToHost, m_stream);
         }
+    else
+        {
+        // 1. Candidate search
+        gpu_dybond_candidates<bond_type>(N, m_dybondParticleTags.size(), d_particlePositions.data, d_particleIndices.data, d_particleTags.data,
+                                         d_numNeighbors.data, d_neighbors.data, d_neighborOffset.data,
+                                         d_bondRanks.data, d_molTags.data, d_dybondParticleTags.data, d_dybond_params, box,
+                                         d_cand_partner.data, d_cand_dist.data, 256, m_stream);
 
-    hipMemcpyAsync(m_numBondsToMake_host, d_numBondsToMake.data, sizeof(idx), hipMemcpyDeviceToHost, m_stream);
+        // 2. Lock-free mutual exclusion matching
+        gpu_dybond_bind_match(m_dybondParticleTags.size(), d_dybondParticleTags.data, d_cand_partner.data,
+                              d_bondRanks.data, d_prop_from.data, d_prop_to.data, d_n_prop.data, 256, m_stream);
+
+        // Copy n_prop back to host to see if we need to call accept kernel
+        idx n_prop = 0;
+        hipMemcpyAsync(&n_prop, d_n_prop.data, sizeof(idx), hipMemcpyDeviceToHost, m_stream);
+        hipStreamSynchronize(m_stream);
+
+        if (n_prop > 0)
+            {
+            if (n_prop > N) n_prop = N;
+            // 3. Probability & kinetics evaluation (accept/reject)
+            gpu_dybond_bind_accept<bond_type>(n_prop, m_dybondParticleTags.size(), d_prop_from.data, d_prop_to.data, d_cand_dist.data,
+                                              d_bondRanks.data, d_properties.data, translational_dof,
+                                              d_dybond_params, timestep, d_bondsToMake.data, d_numBondsToMake.data,
+                                              256, m_stream);
+            }
+
+        hipMemcpyAsync(m_numBondsToMake_host, d_numBondsToMake.data, sizeof(idx), hipMemcpyDeviceToHost, m_stream);
+        }
     }
     {
     hipStreamSynchronize(m_stream);

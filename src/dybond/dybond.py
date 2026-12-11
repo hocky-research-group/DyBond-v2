@@ -91,6 +91,7 @@ class DyBond(metaclass = Loggable):
         self._cpp_obj.setMetropolisFlag(self.metropolisFlag)
         self._cpp_obj.setSelfAvoidingFlag(self.selfAvoidFlag)
         self._cpp_obj.setNearestNeighborFlag(self.nearestNeighbor)
+        self._cpp_obj.setAllPairsFlag(self.allPairs)
         self._cpp_obj.setR0(self.r0)
         if self.forceFlag:
             self._cpp_obj.setForceParams(self.a)
@@ -106,15 +107,24 @@ class DyBond(metaclass = Loggable):
             typeA = particle_names.index(A)
             typeB = particle_names.index(B)
             self.types.append((typeA,typeB))
-    def _set_time(self,dt,period,nearestNeighbor=True):
+    def _set_time(self,dt,period,nearestNeighbor=True,allPairs=True):
         self.dt = dt
         self.period = period
         self.nearestNeighbor = nearestNeighbor
+        self.allPairs = allPairs
 
 class DyBondUpdater(operation.Updater):
-    def __init__(self, trigger: hoomd.trigger.Trigger, nlist, thermo, nearestNeighbor=True):
+    def __init__(self, trigger: hoomd.trigger.Trigger, nlist, thermo, nearestNeighbor=True,
+                 allPairs=True):
         '''
         Creates an instance of the dybond updater.
+
+        allPairs (bool): when True (default), every free pair inside [rmin, rmax]
+            gets its own formation trial, so a site with m candidate partners binds
+            at m times the single-pair rate, and accepted pairs sharing a site are
+            resolved by a per-pair random priority. When False, each free site
+            proposes one partner, chosen by nearestNeighbor (nearest the rest length
+            if True, else the first found).
         NOTE: Not tested for running using multiple GPU's using MPI
         '''
         # initialize base class
@@ -131,6 +141,7 @@ class DyBondUpdater(operation.Updater):
         self.nlist = nlist
         self.thermo = thermo
         self.nearestNeighbor = nearestNeighbor
+        self.allPairs = allPairs
         self.specs = {}
 
     @property
@@ -201,7 +212,7 @@ class DyBondUpdater(operation.Updater):
                                                 self.nlist._cpp_obj, 
                                                 self.thermo._cpp_obj);
         for bond in self.dybonds:
-            bond._set_time(period = self.period,dt = self._simulation.operations.integrator.dt,nearestNeighbor=self.nearestNeighbor)
+            bond._set_time(period = self.period,dt = self._simulation.operations.integrator.dt,nearestNeighbor=self.nearestNeighbor,allPairs=self.allPairs)
             bond._attach(self._simulation)
             self._cpp_obj.addDyBond(bond._cpp_obj)
             for (typeA, typeB) in bond.names:

@@ -26,6 +26,7 @@ template<class bond_class> struct DyBondParams
     Scalar rmin, rmax;
     bool metropolisFlag;
     bool nearestNeighborFlag;
+    bool allPairsFlag;
     Scalar r0;
 
     bool forceFlag;
@@ -122,6 +123,35 @@ hipError_t gpu_dybond_candidates(unsigned int N,
                                  Scalar* d_cand_dist,
                                  unsigned int block_size,
                                  hipStream_t stream = 0);
+
+template<class bond_class>
+hipError_t gpu_dybond_pair_trials(unsigned int num_dybond_particles,
+                                  const Scalar4* d_pos,
+                                  const idx* d_rtag,
+                                  const idx* d_tag,
+                                  const idx* d_n_neigh,
+                                  const idx* d_nl,
+                                  const size_t* d_head_list,
+                                  const idx* d_rank,
+                                  const idx* d_molTags,
+                                  const idx* d_dybondParticleTags,
+                                  const DyBondParams<bond_class>* d_params,
+                                  const BoxDim box,
+                                  const Scalar* d_properties,
+                                  Scalar translational_dof,
+                                  uint64_t timestep,
+                                  idx* d_cand_partner,
+                                  unsigned int block_size,
+                                  hipStream_t stream = 0);
+
+hipError_t gpu_dybond_mutual_match(unsigned int num_dybond_particles,
+                                   const idx* d_dybondParticleTags,
+                                   const idx* d_cand_partner,
+                                   idx* d_rank,
+                                   int2* d_bondsToMake,
+                                   idx* d_numBondsToMake,
+                                   unsigned int block_size,
+                                   hipStream_t stream = 0);
 
 hipError_t gpu_dybond_bind_match(unsigned int num_dybond_particles,
                                  const idx* d_dybondParticleTags,

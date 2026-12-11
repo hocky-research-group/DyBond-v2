@@ -399,6 +399,156 @@ def test_ABCD_competition_matches_ideal_ratio():
     assert abs((measured[3] / measured[2]) / (ideal[3] / ideal[2]) - 1) < 0.12
 
 
+#: Unit vectors placing m partners at the rest length around one site, with every
+#: partner-partner distance above rmax so partners never compete as a pair.
+_STAR_DIRECTIONS = {
+    1: [[1.0, 0.0, 0.0]],
+    2: [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]],
+    3: [[1.0, 0.0, 0.0], [-0.5, np.sqrt(3.0) / 2.0, 0.0],
+        [-0.5, -np.sqrt(3.0) / 2.0, 0.0]],
+    4: (np.array([[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]])
+        / np.sqrt(3.0)).tolist(),
+}
+
+
+@pytest.mark.parametrize("device_id,device", _available_devices())
+@pytest.mark.parametrize("m", sorted(_STAR_DIRECTIONS))
+def test_single_reaction_star_matches_pair_partition_function(device_id, device, m):
+    """One A site with m free B partners, all in range of a single A-B reaction.
+
+    Each A-B pair inside [rmin, rmax] is a two-state system with equilibrium
+    constant K, and A carries at most one bond, so the frozen star has the
+    partition function
+
+        Z = 1 + m K,    P(A bound) = m K / (1 + m K).
+
+    Unlike the A/B/C/D test, the competing partners here belong to the same
+    reaction, so the result depends on how one reaction's sweep treats several
+    candidates for one site, not only on how separate reactions share sites.
+    m = 1 is the single-pair control.
+    """
+    Aid, Bid = 0, 1
+    # Units on a compact 4x4x4 lattice: a line of units would need a box, and so a
+    # cell list, hundreds of sigma on a side. Spacing 6 keeps sites of different
+    # units at least 4 apart, beyond rmax.
+    n_side, dx, n_units = 4, 6.0, 40
+    L = n_side * dx
+    pos, typeids = [], []
+    for u in range(n_units):
+        ix, iy, iz = u % n_side, (u // n_side) % n_side, u // n_side ** 2
+        origin = (np.array([ix, iy, iz]) + 0.5) * dx - L / 2.0
+        pos.append(origin); typeids.append(Aid)
+        for d in _STAR_DIRECTIONS[m]:
+            pos.append(origin + np.asarray(d)); typeids.append(Bid)
+    pos = np.array(pos)
+
+    sim, cell, thermo, n, dt = _make_sim(
+        pos, typeids, ["A", "B"], ["A-B"], L, seed=29, frozen=True,
+        device=device)
+
+    # Per-sweep probabilities of 0.01 keep the discrete-time correction, of order
+    # m * P_on relative, well inside the tolerance.
+    K, koff, cs = 1.0, 0.01, 1
+    bonder = DyBond(hoomd.trigger.Periodic(cs), cell, thermo)
+    bonder.set_params(bond_type="A-B", A="A", B="B", nondybonds=0, r0=1.0,
+                      rmin=0.5, rmax=1.3, kspring=100.0, flag_temperature=0,
+                      flag_force=0, flag_metropolis=0,  # exact contact
+                      Tmelt=1.6, alpha=200.0, kon_init=K * koff, kon_melt=0.0,
+                      koff_init=koff, koff_melt=0.0, checksteps=cs, dt=1.0,
+                      particle_clusterids=" ".join(str(i) for i in range(n)),
+                      self_avoiding=0, userseed=11)
+    sim.operations.updaters.append(bonder)
+
+    sim.run(5000)  # burn in: relaxation takes ~1/((m+1) P_on) <= 50 sweeps
+    n_samples, interval = 8000, 10
+    total, worst = 0, 0
+    for i in range(n_samples):
+        sim.run(interval)
+        total += bonder.get_bonds_made("A-B")
+        if i % 500 == 0:
+            _, mv = _max_valence(sim, n)
+            worst = max(worst, mv)
+    measured = total / n_samples / n_units
+    ideal = m * K / (1.0 + m * K)
+
+    assert worst == 1, f"[{device_id}] a site carried more than one dynamic bond"
+    assert abs(measured - ideal) < 0.02, (
+        f"[{device_id}] m = {m}: P(A bound) = {measured:.4f}, "
+        f"pair partition function gives {ideal:.4f}")
+
+
+#: Octahedral directions; neighbouring partners sit sqrt(2) apart, beyond rmax.
+_OCTAHEDRON = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+
+
+@pytest.mark.parametrize("device_id,device", _available_devices())
+@pytest.mark.parametrize("m_b,m_c", [(1, 1), (2, 1), (2, 3)])
+def test_two_reactions_star_matches_pair_partition_function(device_id, device, m_b, m_c):
+    """One A site with m_b B partners and m_c C partners, under separate A-B and
+    A-C reactions with different equilibrium constants.
+
+    Every pair in range is a two-state system and A carries at most one bond, so
+
+        Z = 1 + m_b K_B + m_c K_C,
+        P(A-B) = m_b K_B / Z,    P(A-C) = m_c K_C / Z.
+
+    This combines both kinds of competition: several partners within one
+    reaction, and several reactions drawing on the same site.
+    """
+    Aid, Bid, Cid = 0, 1, 2
+    n_side, dx, n_units = 4, 6.0, 40
+    L = n_side * dx
+    pos, typeids = [], []
+    for u in range(n_units):
+        ix, iy, iz = u % n_side, (u // n_side) % n_side, u // n_side ** 2
+        origin = (np.array([ix, iy, iz]) + 0.5) * dx - L / 2.0
+        pos.append(origin); typeids.append(Aid)
+        for k, d in enumerate(_OCTAHEDRON[:m_b + m_c]):
+            pos.append(origin + np.asarray(d, float))
+            typeids.append(Bid if k < m_b else Cid)
+    pos = np.array(pos)
+
+    sim, cell, thermo, n, dt = _make_sim(
+        pos, typeids, ["A", "B", "C"], ["A-B", "A-C"], L, seed=41, frozen=True,
+        device=device)
+
+    koff, cs = 0.01, 1
+    K = {"A-B": 1.0, "A-C": 2.0}
+    bonder = DyBond(hoomd.trigger.Periodic(cs), cell, thermo)
+    common = dict(nondybonds=0, r0=1.0, rmin=0.5, rmax=1.3, kspring=100.0,
+                  flag_temperature=0, flag_force=0, flag_metropolis=0,
+                  Tmelt=1.6, alpha=200.0, kon_melt=0.0, koff_melt=0.0,
+                  checksteps=cs, dt=1.0,
+                  particle_clusterids=" ".join(str(i) for i in range(n)),
+                  self_avoiding=0, userseed=19)
+    bonder.set_params(bond_type="A-B", A="A", B="B", kon_init=K["A-B"] * koff,
+                      koff_init=koff, **common)
+    bonder.set_params(bond_type="A-C", A="A", B="C", kon_init=K["A-C"] * koff,
+                      koff_init=koff, **common)
+    sim.operations.updaters.append(bonder)
+
+    sim.run(5000)
+    n_samples, interval = 8000, 10
+    acc = {"A-B": 0, "A-C": 0}
+    worst = 0
+    for i in range(n_samples):
+        sim.run(interval)
+        for name in acc:
+            acc[name] += bonder.get_bonds_made(name)
+        if i % 500 == 0:
+            _, mv = _max_valence(sim, n)
+            worst = max(worst, mv)
+    Z = 1.0 + m_b * K["A-B"] + m_c * K["A-C"]
+    ideal = {"A-B": m_b * K["A-B"] / Z, "A-C": m_c * K["A-C"] / Z}
+
+    assert worst == 1, f"[{device_id}] a site carried more than one dynamic bond"
+    for name in acc:
+        measured = acc[name] / n_samples / n_units
+        assert abs(measured - ideal[name]) < 0.02, (
+            f"[{device_id}] (m_b, m_c) = ({m_b}, {m_c}): P({name}) = {measured:.4f}, "
+            f"pair partition function gives {ideal[name]:.4f}")
+
+
 @pytest.mark.parametrize("device_id,device", _available_devices())
 def test_bonds_break_only_inside_the_reaction_window(device_id, device):
     """A bond can break only where the same pair could have formed it.
@@ -439,6 +589,56 @@ def test_bonds_break_only_inside_the_reaction_window(device_id, device):
     assert pairs["inside"] not in present, f"[{device_id}] in-window bond never broke"
     assert pairs["beyond_rmax"] in present, f"[{device_id}] bond beyond rmax broke"
     assert pairs["below_rmin"] in present, f"[{device_id}] bond below rmin broke"
+
+
+def _bond_history_on(device, n_checks=20):
+    """Dynamic-bond sets over time for a frozen random A/B mixture.
+
+    A and B alternate on a jittered simple cubic lattice of unit spacing, so every
+    site has six partners in the window and every sweep exercises the conflict
+    resolution between accepted pairs. Returns one frozenset of bonded particle
+    pairs per check.
+    """
+    rng = np.random.default_rng(3)
+    side = 6
+    L = float(side)
+    grid = np.array(list(itertools.product(range(side), repeat=3)))
+    pos = grid - L / 2 + 0.5 + rng.uniform(-0.1, 0.1, size=grid.shape)
+    typeids = (grid.sum(axis=1) % 2).tolist()
+    sim, cell, thermo, n, dt = _make_sim(
+        pos, typeids, ["A", "B"], ["A-B"], L, seed=37, frozen=True, device=device)
+    cs = 1
+    bonder = DyBond(hoomd.trigger.Periodic(cs), cell, thermo)
+    bonder.set_params(bond_type="A-B", A="A", B="B", nondybonds=0, r0=1.0,
+                      rmin=0.5, rmax=1.3, kspring=100.0, flag_temperature=0,
+                      flag_force=0, flag_metropolis=0, Tmelt=1.6, alpha=200.0,
+                      kon_init=0.3, kon_melt=0.0, koff_init=0.1, koff_melt=0.0,
+                      checksteps=cs, dt=1.0,
+                      particle_clusterids=" ".join(str(i) for i in range(n)),
+                      self_avoiding=0, userseed=17)
+    sim.operations.updaters.append(bonder)
+    history = []
+    for _ in range(n_checks):
+        sim.run(5)
+        groups = np.asarray(sim.state.get_snapshot().bonds.group)
+        history.append(frozenset(frozenset(map(int, g)) for g in groups))
+    return history
+
+
+def test_cpu_and_gpu_form_and_break_the_same_bonds():
+    """With per-pair trials the sweep is a pure function of the configuration.
+
+    Every random decision is keyed by the time step and the sorted pair of tags,
+    and conflicts are resolved by pair priorities drawn the same way, so the CPU
+    and GPU paths must produce identical bond sets, sweep after sweep.
+    """
+    devices = dict(_available_devices())
+    if "gpu" not in devices:
+        pytest.skip("needs both a CPU and a GPU device")
+    cpu, gpu = _bond_history_on(devices["cpu"]), _bond_history_on(devices["gpu"])
+    assert any(len(s) > 0 for s in cpu), "no bonds formed: the test exercises nothing"
+    for k, (a, b) in enumerate(zip(cpu, gpu)):
+        assert a == b, f"check {k}: CPU and GPU bond sets differ by {len(a ^ b)} pairs"
 
 
 def test_ABCD_dynamic_competition_rearranges():
