@@ -18,6 +18,7 @@ template<class bond_class> struct DyBondParams
     Scalar seed;
     idx unbonding_rng_identifier;
     idx bonding_rng_identifier;
+    idx stream_index;
 
     idx numDyBondParticles;
     idx NOT_BONDABLE;

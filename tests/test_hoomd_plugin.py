@@ -625,6 +625,20 @@ def _bond_history_on(device, n_checks=20):
     return history
 
 
+def test_equivalent_simulations_reproduce_the_same_bond_history():
+    """The bonding history is a function of the seed and the configuration alone.
+
+    Two identical simulations built one after the other in the same process must
+    form and break the same bonds: nothing about how many reactions were created
+    earlier may enter the random streams.
+    """
+    cpu = dict(_available_devices())["cpu"]
+    first, second = _bond_history_on(cpu), _bond_history_on(cpu)
+    assert any(len(s) > 0 for s in first), "no bonds formed: the test exercises nothing"
+    for k, (a, b) in enumerate(zip(first, second)):
+        assert a == b, f"check {k}: bond sets differ by {len(a ^ b)} pairs"
+
+
 def test_cpu_and_gpu_form_and_break_the_same_bonds():
     """With per-pair trials the sweep is a pure function of the configuration.
 

@@ -81,8 +81,8 @@ void DyBond<bond_class>::findBondsToBreak(set<idx>& toRemoveTag,
             /// Scalar force = force_divr * sqrt(dist_sq);
             P = P * exp(m_force_a * sqrt(bond_eng / temp));
             }
-        RandomGenerator rng(Seed(UNBONDING_RNG_IDENTIFIER + m_instance_number, timestep, m_seed),
-                            Counter(tagA < tagB ? tagA : tagB, tagA < tagB ? tagB : tagA));
+        RandomGenerator rng(Seed(UNBONDING_RNG_IDENTIFIER, timestep, m_seed),
+                            Counter(tagA < tagB ? tagA : tagB, tagA < tagB ? tagB : tagA, m_stream_index));
         UniformDistribution<Scalar> uniform(0, 1);
         Scalar p = uniform(rng);
         if (p < P)
@@ -152,7 +152,7 @@ void DyBond<bond_class>::findBondsToMake(std::vector<std::pair<idx, idx>>& toAdd
         }
     if (shuffled_particles.size() > 1)
         {
-        RandomGenerator rng_shuffle(Seed(BONDING_RNG_IDENTIFIER + m_instance_number, timestep, m_seed), Counter(0xffffffff));
+        RandomGenerator rng_shuffle(Seed(BONDING_RNG_IDENTIFIER, timestep, m_seed), Counter(0xffffffff, 0, m_stream_index));
         UniformDistribution<Scalar> uniform_shuffle(0, 1);
         for (size_t i = shuffled_particles.size() - 1; i > 0; --i)
             {
@@ -232,8 +232,8 @@ void DyBond<bond_class>::findBondsToMake(std::vector<std::pair<idx, idx>>& toAdd
                 idx lo = tagA < tagB ? tagA : tagB;
                 idx hi = tagA < tagB ? tagB : tagA;
                 RandomGenerator rng(
-                    Seed(BONDING_RNG_IDENTIFIER + m_instance_number, timestep, m_seed),
-                    Counter(lo, hi));
+                    Seed(BONDING_RNG_IDENTIFIER, timestep, m_seed),
+                    Counter(lo, hi, m_stream_index));
                 UniformDistribution<Scalar> uniform(0, 1);
                 if (uniform(rng) >= P)
                     {
@@ -422,8 +422,8 @@ void DyBond<bond_class>::findBondsToMake(std::vector<std::pair<idx, idx>>& toAdd
             P *= exp(-bond_eng / temp);
             }
         RandomGenerator rng(
-            Seed(BONDING_RNG_IDENTIFIER + m_instance_number, timestep, m_seed),
-            Counter(tagA < tagB ? tagA : tagB, tagA < tagB ? tagB : tagA));
+            Seed(BONDING_RNG_IDENTIFIER, timestep, m_seed),
+            Counter(tagA < tagB ? tagA : tagB, tagA < tagB ? tagB : tagA, m_stream_index));
         UniformDistribution<Scalar> uniform(0, 1);
         Scalar p = uniform(rng);
         if (p < P)
@@ -494,8 +494,9 @@ template<class bond_type> void DyBondGPU<bond_type>::setGPUStruct()
     m_dybond_params.period = m_period;
 
     m_dybond_params.seed = m_seed;
-    m_dybond_params.unbonding_rng_identifier = UNBONDING_RNG_IDENTIFIER + m_instance_number;
-    m_dybond_params.bonding_rng_identifier = BONDING_RNG_IDENTIFIER + m_instance_number;
+    m_dybond_params.unbonding_rng_identifier = UNBONDING_RNG_IDENTIFIER;
+    m_dybond_params.bonding_rng_identifier = BONDING_RNG_IDENTIFIER;
+    m_dybond_params.stream_index = m_stream_index;
 
     m_dybond_params.kon = m_kon;
     m_dybond_params.koff = m_koff;

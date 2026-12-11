@@ -42,6 +42,7 @@ class DyBondBase
     void setNearestNeighborFlag(bool flag);
     void setAllPairsFlag(bool flag);
     void setR0(Scalar r0);
+    void setStreamIndex(idx index);
     long unsigned int getNumBonds();
     virtual void setGPUStruct() {};
 
@@ -83,11 +84,13 @@ class DyBondBase
     template<class T> set<T> eraseFromGPUVector(set<T> toErase, GPUVector<T>& fromVector);
     template<class T> void addToGPUVector(set<T> toAdd, GPUVector<T>& fromVector);
 
-    static idx instance_counter;
     const idx BONDING_RNG_IDENTIFIER = 201;
     const idx UNBONDING_RNG_IDENTIFIER = 200;
     const idx NOT_BONDABLE = 0;
-    const idx m_instance_number;
+    /// Position of this reaction in its updater. It is the third word of every
+    /// random counter, so streams differ between reactions but do not depend on
+    /// how many reactions were created earlier in the process.
+    idx m_stream_index = 0;
 
     std::shared_ptr<SystemDefinition> m_sysdef;
     std::shared_ptr<const ExecutionConfiguration> m_exec_conf;

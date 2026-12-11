@@ -47,7 +47,7 @@ DyBondBase::DyBondBase(std::shared_ptr<SystemDefinition> sysdef,
                        Scalar rmin,
                        Scalar rmax)
     : m_sysdef(sysdef), m_bond_type(type), m_dt(dt), m_period(period), m_kon(kon), m_koff(koff),
-      m_rmin(rmin), m_rmax(rmax), m_instance_number(instance_counter++),
+      m_rmin(rmin), m_rmax(rmax),
       m_exec_conf(sysdef->getParticleData()->getExecConf()), m_seed(sysdef->getSeed())
     {
     m_bondTags = GPUVector<idx>(m_exec_conf);
@@ -184,6 +184,12 @@ void DyBondBase::setAllPairsFlag(bool flag)
     m_gpu_params_dirty = true;
     }
 
+void DyBondBase::setStreamIndex(idx index)
+    {
+    m_stream_index = index;
+    m_gpu_params_dirty = true;
+    }
+
 void DyBondBase::setR0(Scalar r0)
     {
     m_r0 = r0;
@@ -215,7 +221,6 @@ void export_DyBondBase(pybind11::module& m)
     }
     } // namespace detail
 
-idx DyBondBase::instance_counter = 0;
 
     } // namespace hoomd
 

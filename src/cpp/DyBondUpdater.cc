@@ -190,6 +190,7 @@ void DyBondUpdater::update(uint64_t timestep)
 
 void DyBondUpdater::addDyBond(std::shared_ptr<DyBondBase> dybond)
     {
+    dybond->setStreamIndex((idx)m_DyBonds.size());
     m_DyBonds.push_back(dybond);
     }
 

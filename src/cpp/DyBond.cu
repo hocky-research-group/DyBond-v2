@@ -74,7 +74,7 @@ __global__ void gpu_try_breaks_with_force_kernel(const idx numBonds,
         idx tagA = bond_pair.tag[0];
         idx tagB = bond_pair.tag[1];
         RandomGenerator rng(Seed(d_params->unbonding_rng_identifier, timestep, d_params->seed),
-                            Counter(tagA < tagB ? tagA : tagB, tagA < tagB ? tagB : tagA));
+                            Counter(tagA < tagB ? tagA : tagB, tagA < tagB ? tagB : tagA, d_params->stream_index));
         UniformDistribution<Scalar> uniform(0, 1);
         Scalar p = uniform(rng);
 
@@ -186,7 +186,7 @@ __global__ void gpu_try_breaks_kernel(idx numBonds,
             return;
 
         RandomGenerator rng(Seed(d_params->unbonding_rng_identifier, timestep, d_params->seed),
-                            Counter(tagA < tagB ? tagA : tagB, tagA < tagB ? tagB : tagA));
+                            Counter(tagA < tagB ? tagA : tagB, tagA < tagB ? tagB : tagA, d_params->stream_index));
         UniformDistribution<Scalar> uniform(0, 1);
         Scalar p = uniform(rng);
 
@@ -363,7 +363,7 @@ __global__ void gpu_try_makes_pair_kernel(int2* d_bondsToMake,
             }
 
         RandomGenerator rng(Seed(d_params->bonding_rng_identifier, timestep, d_params->seed),
-                            Counter(tagA < tagB ? tagA : tagB, tagA < tagB ? tagB : tagA));
+                            Counter(tagA < tagB ? tagA : tagB, tagA < tagB ? tagB : tagA, d_params->stream_index));
         UniformDistribution<Scalar> uniform(0, 1);
         Scalar p = uniform(rng);
 
@@ -476,7 +476,7 @@ __global__ void gpu_try_makes_particle_kernel(int2* d_bondsToMake,
                 }
 
             RandomGenerator rng(Seed(d_params->bonding_rng_identifier, timestep, d_params->seed),
-                                Counter(tagA < best_tagB ? tagA : best_tagB, tagA < best_tagB ? best_tagB : tagA));
+                                Counter(tagA < best_tagB ? tagA : best_tagB, tagA < best_tagB ? best_tagB : tagA, d_params->stream_index));
             UniformDistribution<Scalar> uniform(0, 1);
             Scalar p = uniform(rng);
 
@@ -917,7 +917,7 @@ __global__ void gpu_dybond_pair_trials_kernel(unsigned int num_dybond_particles,
         idx lo = tagA < j_tag ? tagA : j_tag;
         idx hi = tagA < j_tag ? j_tag : tagA;
         RandomGenerator rng(Seed(d_params->bonding_rng_identifier, timestep, d_params->seed),
-                            Counter(lo, hi));
+                            Counter(lo, hi, d_params->stream_index));
         UniformDistribution<Scalar> uniform(0, 1);
         if (uniform(rng) >= P)
             continue;
@@ -1108,7 +1108,7 @@ __global__ void gpu_dybond_bind_accept_kernel(unsigned int n_prop,
         }
 
     RandomGenerator rng(Seed(d_params->bonding_rng_identifier, timestep, d_params->seed),
-                        Counter(tagA < tagB ? tagA : tagB, tagA < tagB ? tagB : tagA));
+                        Counter(tagA < tagB ? tagA : tagB, tagA < tagB ? tagB : tagA, d_params->stream_index));
     UniformDistribution<Scalar> uniform(0, 1);
     Scalar r = uniform(rng);
 
