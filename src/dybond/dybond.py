@@ -177,10 +177,11 @@ class DyBondUpdater(operation.Updater):
             [rmin, rmax], bonded or free, is a two-state system visited once per
             sweep in random order: a bonded pair breaks with P_off, a free pair
             whose sites are both free forms with P_on. A site with m candidate
-            partners binds at m times the single-pair rate, and the sweep is
-            reversible with respect to the per-pair equilibrium constants at any
-            time step with k * dt * period <= 1 for every rate (larger values
-            are refused at attach). When False, each free site
+            partners binds at m times the single-pair rate, and each sweep leaves
+            the per-pair equilibrium distribution invariant at any time step with
+            k * dt * period <= 1 for every rate (larger values are refused),
+            under the conditions in the README section "Conditions for
+            equilibrium sampling", some of which are not checked. When False, each free site
             proposes one partner, chosen by nearestNeighbor (nearest the rest length
             if True, else the first found).
         NOTE: Not tested for running using multiple GPU's using MPI
