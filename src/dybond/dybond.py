@@ -631,11 +631,13 @@ class DyBondUpdater(operation.Updater):
                         "energy can be negative and P_on exp(-u / kT) can exceed one")
 
     def _detach_hook(self):
-        '''Releases this updater's reactive particle types.'''
+        '''Releases this updater's reactive particle types and attached bond parameters.'''
         sim = getattr(self, '_simulation', None)
         if sim is not None:
             sim.__dict__.get('_dybond_reactive_types', {}).pop(id(self), None)
         self._covered_thermostat = None
+        for bond in self.dybonds:
+            bond._attached_params = None
 
     def _attach_hook(self):
         # validate before any C++ object or dependency attaches: HOOMD treats an operation with

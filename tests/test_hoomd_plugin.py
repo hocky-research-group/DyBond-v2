@@ -891,6 +891,23 @@ def test_static_bonds_of_a_dynamic_type_between_other_types_are_not_counted():
     assert {(2, 3), (2, 4)} <= groups
 
 
+def test_reattached_updater_uses_the_bond_parameters_set_while_detached():
+    """Removing an updater forgets the parameters it attached with.
+
+    Parameters changed while it is detached are the ones the new C++ object copies, so
+    reattaching compares against those and is accepted.
+    """
+    sim, updater = _frozen_pair_updater(dict(kon=10.0, koff=0.0))
+    sim.run(1)
+    sim.operations.updaters.remove(updater)
+    harm = next(f for f in sim.operations.integrator.forces
+                if isinstance(f, hoomd.md.bond.Harmonic))
+    harm.params["A-B"] = dict(k=150.0, r0=1.0)
+    sim.operations.updaters.append(updater)
+    sim.run(1)
+    assert updater._attached
+
+
 def _bond_history_on(device, n_checks=20):
     """Dynamic-bond sets over time for a frozen random A/B mixture.
 
