@@ -253,7 +253,7 @@ def test_dense_mixture_forms_dimers():
     sim, cell, thermo, n, dt = _make_sim(coords, [0] * n, ["P"], ["P-P"], L,
                                          kT=1.0, seed=3)
     sim.operations.integrator.methods[0].gamma.default = 1.0
-    cs = 20
+    cs = 5  # P_on = kon * dt * cs = 1
     bonder = DyBond(hoomd.trigger.Periodic(cs), cell, thermo)
     bonder.set_params(bond_type="P-P", A="P", B="P", nondybonds=0, r0=1.0,
                       rmin=0.8, rmax=1.4, kspring=200.0, flag_temperature=0,
@@ -285,7 +285,7 @@ def test_two_bond_types_coexist_valence_one():
     sim, cell, thermo, n, dt = _make_sim(coords, typeids, ["A", "B", "C"],
                                          ["A-B", "A-C"], L, kT=1.0, seed=5)
     sim.operations.integrator.methods[0].gamma.default = 1.0
-    cs = 20
+    cs = 5  # P_on = kon * dt * cs = 1
     bonder = DyBond(hoomd.trigger.Periodic(cs), cell, thermo)
     common = dict(nondybonds=0, r0=1.0, rmin=0.8, rmax=1.4, kspring=200.0,
                   flag_temperature=0, flag_force=0, flag_metropolis=1,
@@ -744,6 +744,34 @@ def test_updaters_on_disjoint_types_run_together():
     sim = _two_updater_sim(("C", "D"))
     sim.run(20)
     assert sim.timestep == 20
+
+
+@pytest.mark.parametrize("rate", ["kon_init", "koff_init", "kon_melt", "koff_melt"])
+def test_per_sweep_probability_above_one_is_refused(rate):
+    """A rate whose per-sweep probability exceeds one cannot be sampled.
+
+    P = k * dt * period is used directly as a probability, so a value above one
+    saturates at one and the sampled equilibrium constant is no longer
+    k_on / k_off. Attaching such a reaction must fail and name the rate; each of
+    the four rates (low and high temperature) is checked on its own.
+    """
+    pos = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    sim, cell, thermo, n, dt = _make_sim(
+        pos, [0, 1], ["A", "B"], ["A-B"], 10.0, seed=59, frozen=True,
+        device=hoomd.device.CPU)
+    rates = dict(kon_init=0.5, koff_init=0.5, kon_melt=0.5, koff_melt=0.5)
+    rates[rate] = 1.2
+    bonder = DyBond(hoomd.trigger.Periodic(1), cell, thermo)
+    bonder.set_params(bond_type="A-B", A="A", B="B", nondybonds=0, r0=1.0,
+                      rmin=0.5, rmax=1.3, kspring=100.0, flag_temperature=1,
+                      flag_force=0, flag_metropolis=0, Tmelt=1.6, alpha=200.0,
+                      checksteps=1, dt=1.0, particle_clusterids="0 1",
+                      self_avoiding=0, userseed=61, **rates)
+    sim.operations.updaters.append(bonder)
+    name = {"kon_init": "kon ", "koff_init": "koff ",
+            "kon_melt": "kon_melt", "koff_melt": "koff_melt"}[rate]
+    with pytest.raises(ValueError, match=name + r".* = 1\.2"):
+        sim.run(1)
 
 
 def _bond_history_on(device, n_checks=20):

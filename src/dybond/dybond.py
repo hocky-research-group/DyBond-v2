@@ -125,7 +125,8 @@ class DyBondUpdater(operation.Updater):
             whose sites are both free forms with P_on. A site with m candidate
             partners binds at m times the single-pair rate, and the sweep is
             reversible with respect to the per-pair equilibrium constants at any
-            time step. When False, each free site
+            time step with k * dt * period <= 1 for every rate (larger values
+            are refused at attach). When False, each free site
             proposes one partner, chosen by nearestNeighbor (nearest the rest length
             if True, else the first found).
         NOTE: Not tested for running using multiple GPU's using MPI
@@ -219,6 +220,32 @@ class DyBondUpdater(operation.Updater):
                     "put every reaction on these types in one DyBondUpdater")
         claims[id(self)] = mine
 
+    def _check_sweep_probabilities(self):
+        '''
+        Checks that every rate gives a per-sweep probability of at most one.
+
+        The sweep uses P = k * dt * period directly as a probability, so a larger
+        value saturates at one and the sampled equilibrium constant is no longer
+        k_on / k_off. The high-temperature rates count when the temperature
+        switch is on, since the rate in use interpolates between the two.
+
+        Raises:
+            ValueError: a rate times dt times the updater period exceeds one.
+        '''
+        step = self._simulation.operations.integrator.dt * self.period
+        for bond in self.dybonds:
+            names = ['kon', 'koff']
+            if bond.temperatureFlag:
+                names += ['kon_melt', 'koff_melt']
+            for name in names:
+                p = getattr(bond, name) * step
+                if p > 1.0 + 1e-9:
+                    raise ValueError(
+                        f"DyBond '{bond.name}': {name} * dt * period = {p:.3g} "
+                        "exceeds 1, so the per-sweep probability would saturate "
+                        "and bias the equilibrium constant; shorten the updater "
+                        "period or lower the rate")
+
     def _detach_hook(self):
         '''Releases this updater's reactive particle types.'''
         sim = getattr(self, '_simulation', None)
@@ -226,6 +253,7 @@ class DyBondUpdater(operation.Updater):
             sim.__dict__.get('_dybond_reactive_types', {}).pop(id(self), None)
 
     def _attach_hook(self):
+        self._check_sweep_probabilities()
         self._claim_reactive_types()
         # initialize the reflected c++ class
         self.nlist._attach(self._simulation)
