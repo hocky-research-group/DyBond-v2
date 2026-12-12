@@ -2,6 +2,7 @@
 
 
 #include "hoomd/HOOMDMath.h"
+#include "hoomd/RandomNumbers.h"
 
 using std::cout;
 using std::endl;
@@ -46,9 +47,9 @@ DyBondBase::DyBondBase(std::shared_ptr<SystemDefinition> sysdef,
                        Scalar koff,
                        Scalar rmin,
                        Scalar rmax)
-    : m_sysdef(sysdef), m_bond_type(type), m_dt(dt), m_period(period), m_kon(kon), m_koff(koff),
-      m_rmin(rmin), m_rmax(rmax), m_instance_number(instance_counter++),
-      m_exec_conf(sysdef->getParticleData()->getExecConf()), m_seed(sysdef->getSeed())
+    : m_sysdef(sysdef), m_exec_conf(sysdef->getParticleData()->getExecConf()),
+      m_bond_type(type), m_dt(dt), m_seed(sysdef->getSeed()), m_period(period), m_kon(kon),
+      m_koff(koff), m_rmin(rmin), m_rmax(rmax)
     {
     m_bondTags = GPUVector<idx>(m_exec_conf);
     m_dybondParticleTags = GPUVector<idx>(m_exec_conf);
@@ -178,9 +179,83 @@ void DyBondBase::setNearestNeighborFlag(bool flag)
     m_gpu_params_dirty = true;
     }
 
+void DyBondBase::setAllPairsFlag(bool flag)
+    {
+    m_flag_all_pairs = flag;
+    m_gpu_params_dirty = true;
+    }
+
+void DyBondBase::setStreamIndex(idx index)
+    {
+    m_stream_index = index;
+    m_gpu_params_dirty = true;
+    }
+
+void DyBondBase::recordReleases(const std::vector<int4>& brokenEvents,
+                                uint64_t timestep,
+                                idx num_particles)
+    {
+    // A broken bond frees its sites at the priority the pair draws in the bonding
+    // stream, the same priority it would carry as a free pair, so the sweep visits
+    // every candidate pair, bonded or free, in one random order.
+    if (m_release_priority.getNumElements() < num_particles)
+        {
+        GPUArray<Scalar> new_priority(num_particles, m_exec_conf);
+        m_release_priority.swap(new_priority);
+        GPUArray<idx> new_partner(num_particles, m_exec_conf);
+        m_release_partner.swap(new_partner);
+        ArrayHandle<Scalar> h_priority(m_release_priority,
+                                       access_location::host,
+                                       access_mode::overwrite);
+        ArrayHandle<idx> h_partner(m_release_partner, access_location::host, access_mode::overwrite);
+        for (idx i = 0; i < num_particles; i++)
+            {
+            h_priority.data[i] = Scalar(0.0);
+            h_partner.data[i] = 0xffffffff;
+            }
+        m_released_tags.clear();
+        }
+    ArrayHandle<Scalar> h_priority(m_release_priority, access_location::host, access_mode::readwrite);
+    ArrayHandle<idx> h_partner(m_release_partner, access_location::host, access_mode::readwrite);
+    for (const idx tag : m_released_tags)
+        {
+        h_priority.data[tag] = Scalar(0.0);
+        h_partner.data[tag] = 0xffffffff;
+        }
+    m_released_tags.clear();
+    for (const auto& event : brokenEvents)
+        {
+        idx tagA = (idx)event.y;
+        idx tagB = (idx)event.z;
+        idx lo = tagA < tagB ? tagA : tagB;
+        idx hi = tagA < tagB ? tagB : tagA;
+        RandomGenerator rng(Seed(BONDING_RNG_IDENTIFIER, timestep, m_seed),
+                            Counter(lo, hi, m_stream_index));
+        UniformDistribution<Scalar> uniform(0, 1);
+        uniform(rng);
+        Scalar priority = uniform(rng);
+        h_priority.data[tagA] = priority;
+        h_priority.data[tagB] = priority;
+        h_partner.data[tagA] = tagB;
+        h_partner.data[tagB] = tagA;
+        m_released_tags.push_back(tagA);
+        m_released_tags.push_back(tagB);
+        }
+    }
+
 void DyBondBase::setR0(Scalar r0)
     {
     m_r0 = r0;
+    m_gpu_params_dirty = true;
+    }
+
+void DyBondBase::setDt(Scalar dt)
+    {
+    if (dt == m_dt)
+        {
+        return;
+        }
+    m_dt = dt;
     m_gpu_params_dirty = true;
     }
 
@@ -204,11 +279,12 @@ void export_DyBondBase(pybind11::module& m)
         .def("getNumBonds", &DyBondBase::getNumBonds)
         .def("setSelfAvoidingFlag", &DyBondBase::setSelfAvoidingFlag)
         .def("setNearestNeighborFlag", &DyBondBase::setNearestNeighborFlag)
-        .def("setR0", &DyBondBase::setR0);
+        .def("setAllPairsFlag", &DyBondBase::setAllPairsFlag)
+        .def("setR0", &DyBondBase::setR0)
+        .def("setDt", &DyBondBase::setDt);
     }
     } // namespace detail
 
-idx DyBondBase::instance_counter = 0;
 
     } // namespace hoomd
 

@@ -1,126 +1,94 @@
 #!/bin/bash
-SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
+# Build DyBond-v2 and install it into the HOOMD-blue of the active Python environment.
+#
+#   bash install.sh
+#
+# Environment variables (all optional):
+#   PYTHON        interpreter whose HOOMD-blue to build against (default: python3, else python)
+#   CXX, CC       compilers; they must come from the same compiler family and version line
+#                 as HOOMD-blue's build. With a conda-forge HOOMD-blue, install the
+#                 conda-forge compilers (cxx-compiler); this script then uses them.
+#   DYBOND_ARCH   value for -march, e.g. native or x86-64-v3 (default: none, portable)
+#   BUILD_DIR     build directory (default: build/dybond beside this script)
+#
+# Nothing is installed besides DyBond-v2 itself: missing dependencies are reported and the
+# script stops.
+set -euo pipefail
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &> /dev/null && pwd)
+BUILD_DIR=${BUILD_DIR:-$SCRIPT_DIR/build/dybond}
 
-# Clear build cache to avoid cross-environment conflicts
-rm -rf $SCRIPT_DIR/build/dybond
-
-# Find python interpreter
-if command -v python3 &>/dev/null; then
-    PYTHON_CMD=python3
-elif command -v python &>/dev/null; then
-    PYTHON_CMD=python
-else
-    echo "Error: Python interpreter (python3 or python) not found in the active environment!"
+PYTHON=${PYTHON:-$(command -v python3 || command -v python || true)}
+if [ -z "$PYTHON" ]; then
+    echo "error: no python3 or python on PATH; set PYTHON" >&2
     exit 1
 fi
+PYTHON=$(command -v "$PYTHON")
+echo "Python: $PYTHON ($("$PYTHON" --version 2>&1))"
 
-# Function to check python packages
-check_python_dep() {
-    $PYTHON_CMD -c "import $1" &>/dev/null
-    return $?
-}
-
-# Verify dependencies
-MISSING_DEPS=()
-if ! command -v cmake &>/dev/null; then
-    MISSING_DEPS+=("cmake")
-fi
-if ! check_python_dep "numpy"; then
-    MISSING_DEPS+=("numpy")
-fi
-if ! check_python_dep "gsd"; then
-    MISSING_DEPS+=("gsd")
-fi
-if ! check_python_dep "pybind11"; then
-    MISSING_DEPS+=("pybind11")
-fi
-if ! check_python_dep "pytest"; then
-    MISSING_DEPS+=("pytest")
-fi
-
-# Check for Eigen
-EIGEN_FOUND=0
-for dir in "$CONDA_PREFIX/include/eigen3" "/usr/include/eigen3" "/usr/local/include/eigen3"; do
-    if [ -d "$dir" ]; then
-        EIGEN_FOUND=1
-        break
-    fi
+missing=()
+command -v cmake &> /dev/null || missing+=("cmake")
+for mod in hoomd numpy pybind11 gsd; do
+    "$PYTHON" -c "import $mod" &> /dev/null || missing+=("$mod")
 done
-if [ $EIGEN_FOUND -eq 0 ]; then
-    MISSING_DEPS+=("eigen")
-fi
-
-# Auto-install missing dependencies if in a conda/mamba environment
-if [ ${#MISSING_DEPS[@]} -ne 0 ] || ! check_python_dep "hoomd"; then
-    if [ -n "$CONDA_PREFIX" ]; then
-        echo "Missing dependencies detected: ${MISSING_DEPS[@]}. Attempting automatic installation via conda/mamba..."
-        if command -v mamba &>/dev/null; then
-            mamba install -y -c conda-forge cmake eigen pybind11 gsd numpy pytest ninja "hoomd=*=*gpu*"
-        elif command -v conda &>/dev/null; then
-            conda install -y -c conda-forge cmake eigen pybind11 gsd numpy pytest ninja "hoomd=*=*gpu*"
-        else
-            echo "Warning: Conda prefix is set, but neither conda nor mamba is in PATH."
-        fi
-    else
-        echo "Warning: The following dependencies are missing: ${MISSING_DEPS[@]}"
-        echo "Please install them first (e.g. conda install -c conda-forge hoomd eigen cmake pybind11 gsd numpy pytest)"
-    fi
-fi
-
-# Verify HOOMD and NVCC CUDA version compatibility
-HOOMD_CUDA_VERSION=$($PYTHON_CMD -c "
-try:
-    import hoomd
-    if hoomd.version.gpu_enabled:
-        print(hoomd.version.gpu_api_version)
-    else:
-        print('CPU')
-except Exception:
-    print('NONE')
-" 2>/dev/null)
-
-ACTIVE_CUDA_VERSION=""
-if command -v nvcc &>/dev/null; then
-    ACTIVE_CUDA_VERSION=$(nvcc --version | grep -o -E 'release [0-9]+\.[0-9]+' | cut -d' ' -f2)
-fi
-
-if [ "$HOOMD_CUDA_VERSION" != "NONE" ] && [ "$HOOMD_CUDA_VERSION" != "CPU" ] && [ -n "$ACTIVE_CUDA_VERSION" ]; then
-    if [ "$HOOMD_CUDA_VERSION" != "$ACTIVE_CUDA_VERSION" ]; then
-        echo "======================================================================"
-        echo "WARNING: CUDA version mismatch detected!"
-        echo "  - HOOMD-blue is built with CUDA version: $HOOMD_CUDA_VERSION"
-        echo "  - Active CUDA compiler (nvcc) version:   $ACTIVE_CUDA_VERSION"
-        echo "This mismatch may cause C++ compilation failures or runtime issues."
-        echo "======================================================================"
-    else
-        echo "CUDA versions match: HOOMD ($HOOMD_CUDA_VERSION) == nvcc ($ACTIVE_CUDA_VERSION)"
-    fi
-fi
-
-# Find HOOMD cmake directory from active python interpreter
-HOOMD_CMAKE_DIR=$($PYTHON_CMD -c "
-import sys, pathlib
-try:
-    import hoomd
-    path = pathlib.Path(hoomd.__file__).resolve()
-    prefix = path.parent.parent.parent.parent.parent
-    cmake_dir = prefix / 'lib/cmake/hoomd'
-    if cmake_dir.exists():
-        print(cmake_dir)
-    else:
-        print(path.parent.parent / 'lib/cmake/hoomd')
-except ImportError:
-    print('IMPORT_ERROR', file=sys.stderr)
-" 2>/dev/null)
-
-if [ -z "$HOOMD_CMAKE_DIR" ] || [[ "$HOOMD_CMAKE_DIR" == *"IMPORT_ERROR"* ]]; then
-    echo "Error: HOOMD-blue is not installed in the active Python environment ($($PYTHON_CMD --version) at $(which $PYTHON_CMD))."
+if [ ${#missing[@]} -ne 0 ]; then
+    echo "error: missing for $PYTHON: ${missing[*]}" >&2
+    echo "With conda-forge, for example:" >&2
+    echo "  conda install -c conda-forge hoomd cmake 'eigen=3' pybind11 gsd numpy pytest cxx-compiler" >&2
+    echo "HOOMD-blue is not on PyPI; see https://hoomd-blue.readthedocs.io for other routes." >&2
     exit 1
 fi
 
-echo "Found HOOMD CMake path: $HOOMD_CMAKE_DIR"
-cmake -B $SCRIPT_DIR/build/dybond -S $SCRIPT_DIR \
-         -DCMAKE_CXX_FLAGS=-march=native -DCMAKE_C_FLAGS=-march=native \
-         -DHOOMD_DIR=$HOOMD_CMAKE_DIR
-cmake --build $SCRIPT_DIR/build/dybond --parallel 4
-cmake --install $SCRIPT_DIR/build/dybond
+read -r HOOMD_VERSION HOOMD_GPU HOOMD_GPU_API HOOMD_PREFIX < <("$PYTHON" - <<'PY'
+import pathlib
+import hoomd
+v = hoomd.version
+gpu = getattr(v, "gpu_enabled", False)
+api = getattr(v, "gpu_api_version", "none") if gpu else "none"
+prefix = pathlib.Path(hoomd.__file__).resolve().parents[4]
+print(v.version, "gpu" if gpu else "cpu", api or "none", prefix)
+PY
+)
+HOOMD_CMAKE_DIR=$HOOMD_PREFIX/lib/cmake/hoomd
+echo "HOOMD-blue $HOOMD_VERSION ($HOOMD_GPU build) at $HOOMD_PREFIX"
+if [ ! -f "$HOOMD_CMAKE_DIR/hoomd-config.cmake" ]; then
+    echo "error: no CMake package for this HOOMD-blue at $HOOMD_CMAKE_DIR" >&2
+    exit 1
+fi
+
+if [ "$HOOMD_GPU" = gpu ] && command -v nvcc &> /dev/null; then
+    NVCC_VERSION=$(nvcc --version | grep -o -E 'release [0-9]+\.[0-9]+' | cut -d' ' -f2)
+    if [ "$NVCC_VERSION" != "$HOOMD_GPU_API" ]; then
+        echo "warning: HOOMD-blue was built with CUDA $HOOMD_GPU_API, nvcc is CUDA $NVCC_VERSION"
+    fi
+fi
+
+# A plugin must be compiled by the compiler family HOOMD-blue was built with: C++ names
+# are mangled differently across compiler versions, and a mismatch shows up as undefined
+# hoomd:: symbols when linking. Prefer the conda-forge compilers beside a conda HOOMD-blue.
+if [ -z "${CXX:-}" ]; then
+    for c in "$HOOMD_PREFIX/bin/clang++" "$HOOMD_PREFIX/bin/x86_64-conda-linux-gnu-c++" \
+             "$HOOMD_PREFIX/bin/aarch64-conda-linux-gnu-c++"; do
+        if [ -x "$c" ]; then
+            export CXX=$c
+            export CC=${c%++}
+            [ "${CC##*/}" = clang ] || export CC=${c%c++}cc
+            break
+        fi
+    done
+fi
+echo "C++ compiler: ${CXX:-CMake default}"
+
+ARCH_FLAGS=()
+if [ -n "${DYBOND_ARCH:-}" ]; then
+    ARCH_FLAGS=(-DCMAKE_CXX_FLAGS="-march=$DYBOND_ARCH" -DCMAKE_C_FLAGS="-march=$DYBOND_ARCH")
+fi
+
+rm -rf "$BUILD_DIR"
+cmake -B "$BUILD_DIR" -S "$SCRIPT_DIR" \
+    -DHOOMD_DIR="$HOOMD_CMAKE_DIR" \
+    -DPython_EXECUTABLE="$PYTHON" \
+    "${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"}"
+cmake --build "$BUILD_DIR" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
+cmake --install "$BUILD_DIR"
+"$PYTHON" -c "import hoomd.dybond; print('installed', hoomd.dybond.__file__)"
+echo "Run the tests with: (cd $SCRIPT_DIR/tests && $PYTHON -m pytest)"

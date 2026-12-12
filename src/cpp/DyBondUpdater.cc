@@ -8,12 +8,21 @@
 #include "hoomd/GPUArray.h"
 #include "hoomd/HOOMDMath.h"
 #include <hoomd/RandomNumbers.h>
-#include <bits/stdc++.h>
+#include <algorithm>
+#include <cmath>
 #include <ctime>
 #include <iostream>
-#include <math.h>
+#include <map>
+#include <numeric>
 #include <random>
+#include <sstream>
+#include <stdexcept>
 #include <string>
+#include <tuple>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
 
 #define random() 1.0 * rand() / RAND_MAX
 
@@ -51,8 +60,31 @@ DyBondUpdater::DyBondUpdater(std::shared_ptr<SystemDefinition> sysdef,
     m_bond_data = m_sysdef->getBondData();
     rng = std::mt19937_64(sysdef->getSeed());
     unif = std::uniform_real_distribution<double>(0, 1);
+    m_set_temperature_properties = GPUArray<Scalar>(1, m_exec_conf);
     assert(m_nlist);
     assert(m_thermo);
+    }
+
+/* Rates and the Metropolis factor are evaluated at temp = 2 properties[0] / translational_dof.
+   With a temperature callback set, properties[0] is replaced by the kinetic energy for which
+   that expression equals callback(timestep), so the CPU and GPU bonding code read that
+   temperature unchanged. The Python side supplies a callback that looks up the active
+   integrator's thermostat kT at each call, so every change made outside DyBond takes effect at
+   the next sweep; exceptions it raises propagate to sim.run.
+*/
+void DyBondUpdater::setTemperatureCallback(pybind11::object callback)
+    {
+    m_temperature_callback = callback;
+    }
+
+/* The per-sweep probabilities kon dt period and koff dt period need the integrator's dt, which
+   the updater cannot reach from C++. The Python side supplies a callback that returns the dt of
+   the active integrator, so assigning integrator.dt or replacing the integrator takes effect at
+   the next sweep; exceptions it raises propagate to sim.run.
+*/
+void DyBondUpdater::setDtCallback(pybind11::object callback)
+    {
+    m_dt_callback = callback;
     }
 
 bool min(std::vector<idx> A, std::vector<idx> B)
@@ -77,7 +109,7 @@ void DyBondUpdater::configure()
     std::vector<std::vector<idx>> mol_members;
     std::vector<set<idx>> particleTagsToAdd;
     set<idx> allDybondParticleTags;
-    set<idx> particleTagsToBond;
+    std::map<idx, idx> dynamicBondsPerTag; ///< dynamic bonds at each tag in the initial state
     std::vector<set<idx>> bondTagsToBond;
     for (idx i = 0; i < m_DyBonds.size(); i++)
         {
@@ -113,9 +145,22 @@ void DyBondUpdater::configure()
             }
         else /// ie. isDynamicBond
             {
-            particleTagsToBond.insert(bond_pair.tag[0]);
-            particleTagsToBond.insert(bond_pair.tag[1]);
+            dynamicBondsPerTag[bond_pair.tag[0]]++;
+            dynamicBondsPerTag[bond_pair.tag[1]]++;
             bondTagsToBond[DyBond_index].insert(h_bond_tags.data[index]);
+            }
+        }
+
+    /// A site carries at most one dynamic bond: its occupancy below is a flag, so a second
+    /// bond would leave the site marked free after the first one breaks.
+    for (const auto& [tag, count] : dynamicBondsPerTag)
+        {
+        if (count > 1)
+            {
+            throw std::runtime_error("DyBond: particle " + std::to_string(tag) + " carries "
+                                     + std::to_string(count)
+                                     + " dynamic bonds in the initial state; each reactive site "
+                                       "takes at most one");
             }
         }
 
@@ -124,7 +169,7 @@ void DyBondUpdater::configure()
     ArrayHandle<idx> h_bond_ranks(m_bond_ranks, access_location::host, access_mode::overwrite);
     for (idx i = 0; i < num_particles; i++)
         {
-        h_bond_ranks.data[i] = particleTagsToBond.count(i) ? 1 : 0;
+        h_bond_ranks.data[i] = dynamicBondsPerTag.count(i) ? 1 : 0;
         }
     }
 
@@ -162,26 +207,78 @@ void DyBondUpdater::update(uint64_t timestep)
             }
         }
     */
+    if (m_dt_callback && !m_dt_callback.is_none())
+        {
+        Scalar dt;
+            {
+            pybind11::gil_scoped_acquire gil;
+            dt = m_dt_callback().cast<Scalar>();
+            }
+        for (const auto& dybond : m_DyBonds)
+            {
+            dybond->setDt(dt);
+            }
+        }
     m_nlist->compute(timestep);
     m_thermo->compute(timestep);
-    Scalar temp = m_thermo->getTranslationalTemperature();
-    if (temp <= 1e-6)
-        {
-        return;
-        }
-
-    const GPUArray<Scalar>& properties = m_thermo->getProperties();
     Scalar translational_dof = m_thermo->getTranslationalDOF();
+    const GPUArray<Scalar>* properties_ptr = &m_thermo->getProperties();
+    if (m_temperature_callback && !m_temperature_callback.is_none())
+        {
+        Scalar temp;
+            {
+            pybind11::gil_scoped_acquire gil;
+            temp = m_temperature_callback(timestep).cast<Scalar>();
+            }
+        if (temp <= 1e-6)
+            {
+            return;
+            }
+        // The bond code reads temp = 2 properties[0] / translational_dof. With the set
+        // temperature as the source the thermo compute only carries that value, so its
+        // filter's degrees of freedom do not matter; any positive divisor gives temp back.
+        if (translational_dof <= 0)
+            {
+            translational_dof = Scalar(1.0);
+            }
+            {
+            ArrayHandle<Scalar> h_set(m_set_temperature_properties,
+                                      access_location::host,
+                                      access_mode::overwrite);
+            h_set.data[0] = temp * translational_dof / Scalar(2.0);
+            }
+        properties_ptr = &m_set_temperature_properties;
+        }
+    else
+        {
+        Scalar temp = m_thermo->getTranslationalTemperature();
+        if (temp <= 1e-6)
+            {
+            return;
+            }
+        }
+    const GPUArray<Scalar>& properties = *properties_ptr;
 
     std::vector<set<idx>> allBondTagsToBreak(m_DyBonds.size());
     std::vector<std::vector<int4>> allBrokenEvents(m_DyBonds.size());
     std::vector<std::vector<std::pair<idx, idx>>> allBondPairsToMake(m_DyBonds.size());
 
-    std::vector<idx> shuffled_indices = getShuffledIndices(m_DyBonds.size(), timestep);
+    std::vector<idx> shuffled_indices = getShuffledIndices(static_cast<idx>(m_DyBonds.size()), timestep);
     for (const auto& i : shuffled_indices)
         {
-        findBondsToMake(m_DyBonds[i], allBondPairsToMake[i], properties, translational_dof, timestep);
-        findBondsToBreak(m_DyBonds[i], allBondTagsToBreak[i], allBrokenEvents[i], properties, translational_dof, timestep);
+        if (m_DyBonds[i]->getAllPairsFlag())
+            {
+            // Breaks first: they do not depend on the makes, and each records the
+            // priority at which it frees its sites for the reaction's pairs.
+            findBondsToBreak(m_DyBonds[i], allBondTagsToBreak[i], allBrokenEvents[i], properties, translational_dof, timestep);
+            m_DyBonds[i]->recordReleases(allBrokenEvents[i], timestep, m_pdata->getN());
+            findBondsToMake(m_DyBonds[i], allBondPairsToMake[i], properties, translational_dof, timestep);
+            }
+        else
+            {
+            findBondsToMake(m_DyBonds[i], allBondPairsToMake[i], properties, translational_dof, timestep);
+            findBondsToBreak(m_DyBonds[i], allBondTagsToBreak[i], allBrokenEvents[i], properties, translational_dof, timestep);
+            }
         }
 
     breakBonds(allBrokenEvents, timestep);
@@ -190,6 +287,7 @@ void DyBondUpdater::update(uint64_t timestep)
 
 void DyBondUpdater::addDyBond(std::shared_ptr<DyBondBase> dybond)
     {
+    dybond->setStreamIndex((idx)m_DyBonds.size());
     m_DyBonds.push_back(dybond);
     }
 
@@ -349,7 +447,7 @@ std::vector<idx> DyBondUpdater::getShuffledIndices(idx size, uint64_t timestep)
     RandomGenerator rng_shuffle(Seed(202, timestep, m_sysdef->getSeed()), Counter(0xffffffff));
     UniformDistribution<Scalar> uniform(0, 1);
     
-    for (idx i = ret.size() - 1; i > 0; --i)
+    for (idx i = static_cast<idx>(ret.size() - 1); i > 0; --i)
         {
         idx j = (idx)(uniform(rng_shuffle) * (i + 1));
         if (j > i) j = i;
@@ -410,7 +508,9 @@ void export_DyBondUpdaterGPU(pybind11::module& m)
                             std::shared_ptr<md::NeighborList>,
                             std::shared_ptr<md::ComputeThermo>>())
         .def("addDyBond", &gpu::DyBondUpdater::addDyBond)
-        .def("configure", &gpu::DyBondUpdater::configure);
+        .def("configure", &gpu::DyBondUpdater::configure)
+        .def("setTemperatureCallback", &gpu::DyBondUpdater::setTemperatureCallback)
+        .def("setDtCallback", &gpu::DyBondUpdater::setDtCallback);
     }
     } // namespace detail
     } // namespace hoomd

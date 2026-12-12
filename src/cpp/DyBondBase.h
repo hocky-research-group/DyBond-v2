@@ -11,6 +11,7 @@ typedef void* hipStream_t;
 #include <hoomd/Updater.h>
 #include "hoomd/md/NeighborList.h"
 #include <map>
+#include <unordered_set>
 #include <random>
 #include <vector>
 
@@ -26,6 +27,8 @@ template<class T, class Hash = std::hash<T>> using set = std::unordered_set<T, H
 class DyBondBase
     {
     public:
+    virtual ~DyBondBase() = default;
+
     DyBondBase(std::shared_ptr<SystemDefinition> sysdef,
                idx type,
                Scalar dt,
@@ -40,7 +43,18 @@ class DyBondBase
     void setSelfAvoidingFlag(bool flag);
     void setForceParams(Scalar a);
     void setNearestNeighborFlag(bool flag);
+    void setAllPairsFlag(bool flag);
     void setR0(Scalar r0);
+    void setStreamIndex(idx index);
+    bool getAllPairsFlag() const
+        {
+        return m_flag_all_pairs;
+        }
+    void recordReleases(const std::vector<int4>& brokenEvents,
+                        uint64_t timestep,
+                        idx num_particles);
+    //! Timestep size used in the per-sweep probabilities kon dt period and koff dt period
+    void setDt(Scalar dt);
     long unsigned int getNumBonds();
     virtual void setGPUStruct() {};
 
@@ -82,11 +96,13 @@ class DyBondBase
     template<class T> set<T> eraseFromGPUVector(set<T> toErase, GPUVector<T>& fromVector);
     template<class T> void addToGPUVector(set<T> toAdd, GPUVector<T>& fromVector);
 
-    static idx instance_counter;
-    const idx BONDING_RNG_IDENTIFIER = 201;
-    const idx UNBONDING_RNG_IDENTIFIER = 200;
+    const uint8_t BONDING_RNG_IDENTIFIER = 201;
+    const uint8_t UNBONDING_RNG_IDENTIFIER = 200;
     const idx NOT_BONDABLE = 0;
-    const idx m_instance_number;
+    /// Position of this reaction in its updater. It is the third word of every
+    /// random counter, so streams differ between reactions but do not depend on
+    /// how many reactions were created earlier in the process.
+    idx m_stream_index = 0;
 
     std::shared_ptr<SystemDefinition> m_sysdef;
     std::shared_ptr<const ExecutionConfiguration> m_exec_conf;
@@ -94,7 +110,7 @@ class DyBondBase
     idx m_bond_type;
 
     Scalar m_dt;
-    Scalar m_seed;
+    uint16_t m_seed;
     idx m_period;
 
     Scalar m_kon, m_koff;
@@ -110,6 +126,20 @@ class DyBondBase
     /// the CPU and GPU candidate searches.
     bool m_flag_self_avoiding = true;
     bool m_flag_nearest_neighbor = true;
+    /// Treat every candidate pair inside [rmin, rmax], bonded or free, as its own
+    /// two-state system, visited once per sweep in the order of a priority drawn
+    /// from the pair's random stream: a bonded pair breaks with P_off, a free pair
+    /// whose sites are both free forms with P_on. The sweep is then reversible with
+    /// respect to the per-pair equilibrium constants at any step size. When off,
+    /// each free site proposes a single partner (nearest r0, or first found).
+    bool m_flag_all_pairs = true;
+    /// Per site, the priority of the bond of this reaction that broke at it in the
+    /// current sweep (0 if none), and that bond's other site (0xffffffff if none).
+    /// A free pair can form only after the breaks at its sites, and a pair that
+    /// broke in the sweep does not re-form in it.
+    GPUArray<Scalar> m_release_priority;
+    GPUArray<idx> m_release_partner;
+    std::vector<idx> m_released_tags;
     Scalar m_r0 = 1.0;
 
     bool m_flag_temperature = false;
