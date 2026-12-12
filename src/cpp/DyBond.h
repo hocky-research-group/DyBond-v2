@@ -23,7 +23,6 @@
 namespace hoomd
     {
 typedef unsigned int idx;
-template<class T, class Hash = std::hash<T>> using set = std::unordered_set<T, Hash>;
 
 template<class bond_class> class DyBond : public DyBondBase
     {

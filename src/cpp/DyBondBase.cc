@@ -47,9 +47,9 @@ DyBondBase::DyBondBase(std::shared_ptr<SystemDefinition> sysdef,
                        Scalar koff,
                        Scalar rmin,
                        Scalar rmax)
-    : m_sysdef(sysdef), m_bond_type(type), m_dt(dt), m_period(period), m_kon(kon), m_koff(koff),
-      m_rmin(rmin), m_rmax(rmax),
-      m_exec_conf(sysdef->getParticleData()->getExecConf()), m_seed(sysdef->getSeed())
+    : m_sysdef(sysdef), m_exec_conf(sysdef->getParticleData()->getExecConf()),
+      m_bond_type(type), m_dt(dt), m_seed(sysdef->getSeed()), m_period(period), m_kon(kon),
+      m_koff(koff), m_rmin(rmin), m_rmax(rmax)
     {
     m_bondTags = GPUVector<idx>(m_exec_conf);
     m_dybondParticleTags = GPUVector<idx>(m_exec_conf);

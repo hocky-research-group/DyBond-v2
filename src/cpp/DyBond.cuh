@@ -15,9 +15,9 @@ template<class bond_class> struct DyBondParams
     Scalar dt;
     idx period;
 
-    Scalar seed;
-    idx unbonding_rng_identifier;
-    idx bonding_rng_identifier;
+    uint16_t seed;
+    uint8_t unbonding_rng_identifier;
+    uint8_t bonding_rng_identifier;
     idx stream_index;
 
     idx numDyBondParticles;

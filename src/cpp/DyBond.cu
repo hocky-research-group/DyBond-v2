@@ -303,7 +303,7 @@ __global__ void gpu_try_makes_pair_kernel(int2* d_bondsToMake,
         idx dybondIdx = 0;
         idx tagA = 0;
         uint64_t sumTotal = 0;
-        for (dybondIdx; dybondIdx < d_params->numDyBondParticles; dybondIdx++)
+        for (; dybondIdx < d_params->numDyBondParticles; dybondIdx++)
             {
             tagA = d_dybondParticleTags[dybondIdx];
             if (d_bondRanks[tagA] != 0)

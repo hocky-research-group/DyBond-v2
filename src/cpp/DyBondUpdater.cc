@@ -8,12 +8,21 @@
 #include "hoomd/GPUArray.h"
 #include "hoomd/HOOMDMath.h"
 #include <hoomd/RandomNumbers.h>
-#include <bits/stdc++.h>
+#include <algorithm>
+#include <cmath>
 #include <ctime>
 #include <iostream>
-#include <math.h>
+#include <map>
+#include <numeric>
 #include <random>
+#include <sstream>
+#include <stdexcept>
 #include <string>
+#include <tuple>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
 
 #define random() 1.0 * rand() / RAND_MAX
 
@@ -247,7 +256,7 @@ void DyBondUpdater::update(uint64_t timestep)
     std::vector<std::vector<int4>> allBrokenEvents(m_DyBonds.size());
     std::vector<std::vector<std::pair<idx, idx>>> allBondPairsToMake(m_DyBonds.size());
 
-    std::vector<idx> shuffled_indices = getShuffledIndices(m_DyBonds.size(), timestep);
+    std::vector<idx> shuffled_indices = getShuffledIndices(static_cast<idx>(m_DyBonds.size()), timestep);
     for (const auto& i : shuffled_indices)
         {
         if (m_DyBonds[i]->getAllPairsFlag())
@@ -431,7 +440,7 @@ std::vector<idx> DyBondUpdater::getShuffledIndices(idx size, uint64_t timestep)
     RandomGenerator rng_shuffle(Seed(202, timestep, m_sysdef->getSeed()), Counter(0xffffffff));
     UniformDistribution<Scalar> uniform(0, 1);
     
-    for (idx i = ret.size() - 1; i > 0; --i)
+    for (idx i = static_cast<idx>(ret.size() - 1); i > 0; --i)
         {
         idx j = (idx)(uniform(rng_shuffle) * (i + 1));
         if (j > i) j = i;

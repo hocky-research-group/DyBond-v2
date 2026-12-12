@@ -11,6 +11,7 @@ typedef void* hipStream_t;
 #include <hoomd/Updater.h>
 #include "hoomd/md/NeighborList.h"
 #include <map>
+#include <unordered_set>
 #include <random>
 #include <vector>
 
@@ -26,6 +27,8 @@ template<class T, class Hash = std::hash<T>> using set = std::unordered_set<T, H
 class DyBondBase
     {
     public:
+    virtual ~DyBondBase() = default;
+
     DyBondBase(std::shared_ptr<SystemDefinition> sysdef,
                idx type,
                Scalar dt,
@@ -93,8 +96,8 @@ class DyBondBase
     template<class T> set<T> eraseFromGPUVector(set<T> toErase, GPUVector<T>& fromVector);
     template<class T> void addToGPUVector(set<T> toAdd, GPUVector<T>& fromVector);
 
-    const idx BONDING_RNG_IDENTIFIER = 201;
-    const idx UNBONDING_RNG_IDENTIFIER = 200;
+    const uint8_t BONDING_RNG_IDENTIFIER = 201;
+    const uint8_t UNBONDING_RNG_IDENTIFIER = 200;
     const idx NOT_BONDABLE = 0;
     /// Position of this reaction in its updater. It is the third word of every
     /// random counter, so streams differ between reactions but do not depend on
@@ -107,7 +110,7 @@ class DyBondBase
     idx m_bond_type;
 
     Scalar m_dt;
-    Scalar m_seed;
+    uint16_t m_seed;
     idx m_period;
 
     Scalar m_kon, m_koff;

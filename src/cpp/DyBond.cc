@@ -158,8 +158,8 @@ void DyBond<bond_class>::findBondsToMake(std::vector<std::pair<idx, idx>>& toAdd
         UniformDistribution<Scalar> uniform_shuffle(0, 1);
         for (size_t i = shuffled_particles.size() - 1; i > 0; --i)
             {
-            idx j = (idx)(uniform_shuffle(rng_shuffle) * (i + 1));
-            if (j > i) j = i;
+            idx j = (idx)(uniform_shuffle(rng_shuffle) * static_cast<Scalar>(i + 1));
+            if (j > i) j = static_cast<idx>(i);
             std::swap(shuffled_particles[i], shuffled_particles[j]);
             }
         }

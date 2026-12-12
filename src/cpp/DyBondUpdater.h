@@ -28,7 +28,6 @@ namespace hoomd
 namespace gpu
     {
 typedef unsigned int idx;
-template<class T, class Hash = std::hash<T>> using set = std::unordered_set<T, Hash>;
 
 class DyBondUpdater : public Updater
     {
