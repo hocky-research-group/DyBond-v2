@@ -50,6 +50,8 @@ class DyBondBase
     void recordReleases(const std::vector<int4>& brokenEvents,
                         uint64_t timestep,
                         idx num_particles);
+    //! Timestep size used in the per-sweep probabilities kon dt period and koff dt period
+    void setDt(Scalar dt);
     long unsigned int getNumBonds();
     virtual void setGPUStruct() {};
 
