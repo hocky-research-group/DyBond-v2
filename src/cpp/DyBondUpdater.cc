@@ -100,7 +100,7 @@ void DyBondUpdater::configure()
     std::vector<std::vector<idx>> mol_members;
     std::vector<set<idx>> particleTagsToAdd;
     set<idx> allDybondParticleTags;
-    set<idx> particleTagsToBond;
+    std::map<idx, idx> dynamicBondsPerTag; ///< dynamic bonds at each tag in the initial state
     std::vector<set<idx>> bondTagsToBond;
     for (idx i = 0; i < m_DyBonds.size(); i++)
         {
@@ -136,9 +136,22 @@ void DyBondUpdater::configure()
             }
         else /// ie. isDynamicBond
             {
-            particleTagsToBond.insert(bond_pair.tag[0]);
-            particleTagsToBond.insert(bond_pair.tag[1]);
+            dynamicBondsPerTag[bond_pair.tag[0]]++;
+            dynamicBondsPerTag[bond_pair.tag[1]]++;
             bondTagsToBond[DyBond_index].insert(h_bond_tags.data[index]);
+            }
+        }
+
+    /// A site carries at most one dynamic bond: its occupancy below is a flag, so a second
+    /// bond would leave the site marked free after the first one breaks.
+    for (const auto& [tag, count] : dynamicBondsPerTag)
+        {
+        if (count > 1)
+            {
+            throw std::runtime_error("DyBond: particle " + std::to_string(tag) + " carries "
+                                     + std::to_string(count)
+                                     + " dynamic bonds in the initial state; each reactive site "
+                                       "takes at most one");
             }
         }
 
@@ -147,7 +160,7 @@ void DyBondUpdater::configure()
     ArrayHandle<idx> h_bond_ranks(m_bond_ranks, access_location::host, access_mode::overwrite);
     for (idx i = 0; i < num_particles; i++)
         {
-        h_bond_ranks.data[i] = particleTagsToBond.count(i) ? 1 : 0;
+        h_bond_ranks.data[i] = dynamicBondsPerTag.count(i) ? 1 : 0;
         }
     }
 

@@ -6,6 +6,7 @@ import hoomd
 from hoomd import operation
 from hoomd.md import _md
 from hoomd.logging import log, Loggable, modify_namespace;
+import math
 import weakref
 
 __all__ = ['DyBond', 'DyBondUpdater']
@@ -282,7 +283,11 @@ class DyBondUpdater(operation.Updater):
             updater = ref()
             if updater is None:
                 raise RuntimeError("DyBond: the DyBond updater no longer exists")
-            return updater._integrator_dt()
+            dt = updater._integrator_dt()
+            if dt != updater._checked_dt:
+                updater._check_sweep_probabilities(dt)
+                updater._checked_dt = dt
+            return dt
 
         self._cpp_obj.setDtCallback(integrator_dt)
 
@@ -375,7 +380,8 @@ class DyBondUpdater(operation.Updater):
         switch is on, since the rate in use interpolates between the two.
 
         Raises:
-            ValueError: a rate times dt times the updater period exceeds one.
+            ValueError: a rate is negative or not finite, or a rate times dt
+                times the updater period exceeds one.
         '''
         step = dt * self.period
         for bond in self.dybonds:
@@ -383,7 +389,12 @@ class DyBondUpdater(operation.Updater):
             if bond.temperatureFlag:
                 names += ['kon_melt', 'koff_melt']
             for name in names:
-                p = getattr(bond, name) * step
+                rate = getattr(bond, name)
+                if not math.isfinite(rate) or rate < 0:
+                    raise ValueError(
+                        f"DyBond '{bond.name}': {name} = {rate} is negative or not "
+                        "finite; rates must be finite and non-negative")
+                p = rate * step
                 if p > 1.0 + 1e-9:
                     raise ValueError(
                         f"DyBond '{bond.name}': {name} * dt * period = {p:.3g} "
@@ -436,5 +447,6 @@ class DyBondUpdater(operation.Updater):
                     current_rcut = 0.0
                 self.nlist.r_cut[typeA, typeB] = max(float(current_rcut), float(bond.rmax))
         self._apply_temperature_source(self._use_set_temperature)
+        self._checked_dt = dt
         self._apply_dt_source()
         self._cpp_obj.configure()

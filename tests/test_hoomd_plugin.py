@@ -773,6 +773,78 @@ def test_per_sweep_probability_above_one_is_refused(rate):
         sim.run(1)
 
 
+def _frozen_pair_updater(rates, static_bonds=None, extra=None):
+    """A frozen A-B contact and a DyBondUpdater for it, sweeping every step on CPU.
+
+    rates (dict): kon and koff (and optionally kon_melt, koff_melt with a Tmelt)
+        merged into the A-B spec. static_bonds (list or None): initial bonds as
+        (bond typeid, (tag, tag)), passed to _make_sim; typeid 0 is the dynamic
+        A-B type. extra (list or None): further particle positions, typed B.
+    Returns (sim, updater).
+    """
+    pos = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]] + (extra or [])
+    sim, cell, thermo, n, dt = _make_sim(
+        np.array(pos), [0, 1] + [1] * len(extra or []), ["A", "B"], ["A-B"], 10.0,
+        seed=67, frozen=True, device=hoomd.device.CPU, static_bonds=static_bonds)
+    harm = next(f for f in sim.operations.integrator.forces
+                if isinstance(f, hoomd.md.bond.Harmonic))
+    updater = GPU_DyBondUpdater(hoomd.trigger.Periodic(1), cell, thermo)
+    updater["A", "B"] = dict(bond=harm, bond_typename="A-B", rmin=0.5, rmax=1.3,
+                             selfAvoidFlag=False, metropolisFlag=False, **rates)
+    sim.operations.updaters.append(updater)
+    return sim, updater
+
+
+@pytest.mark.parametrize("name,value", [("kon", -1.0), ("koff", -1.0),
+                                        ("kon", float("nan")), ("koff", float("nan")),
+                                        ("kon_melt", -1.0), ("koff_melt", float("nan"))])
+def test_negative_or_non_finite_rate_is_refused(name, value):
+    """Rates are probabilities per unit time: negative or NaN values have no meaning.
+
+    A negative k_on never fires while k_off still breaks bonds, and a NaN compares
+    false against every bound, so neither may pass the per-sweep check.
+    """
+    rates = dict(kon=10.0, koff=10.0, Tmelt=1.0, alpha=200.0, kon_melt=10.0,
+                 koff_melt=10.0)
+    rates[name] = value
+    sim, _ = _frozen_pair_updater(rates)
+    with pytest.raises(ValueError, match=name + r" .*(negative|finite)"):
+        sim.run(1)
+
+
+def test_rate_cap_is_rechecked_when_dt_changes():
+    """The per-sweep probability uses the integrator's current dt, so the cap must too.
+
+    kon = 500 gives 0.5 per sweep at dt = 0.001 and 2.0 at dt = 0.004.
+    """
+    sim, _ = _frozen_pair_updater(dict(kon=500.0, koff=1.0))
+    sim.run(1)
+    sim.operations.integrator.dt = 0.004
+    with pytest.raises(ValueError, match=r"kon .* = 2"):
+        sim.run(1)
+
+
+def test_initial_dynamic_bonds_sharing_a_site_are_refused():
+    """Each reactive site carries at most one dynamic bond; a state with two is outside it.
+
+    Site occupancy is a flag per particle, so after one of the two bonds broke the
+    site would read as free while still bonded, and could take a third partner.
+    """
+    sim, _ = _frozen_pair_updater(dict(kon=10.0, koff=10.0),
+                                  static_bonds=[(0, (0, 1)), (0, (0, 2))],
+                                  extra=[[-1.0, 0.0, 0.0]])
+    with pytest.raises(RuntimeError, match=r"particle 0 .*2 dynamic bonds"):
+        sim.run(1)
+
+
+def test_one_initial_dynamic_bond_per_site_is_accepted():
+    """A valid starting matching, such as a continuation frame, attaches and runs."""
+    sim, updater = _frozen_pair_updater(dict(kon=10.0, koff=0.0),
+                                        static_bonds=[(0, (0, 1))])
+    sim.run(2)
+    assert sim.state.get_snapshot().bonds.N == 1
+
+
 def _bond_history_on(device, n_checks=20):
     """Dynamic-bond sets over time for a frozen random A/B mixture.
 
