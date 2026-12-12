@@ -1674,6 +1674,60 @@ def test_moving_pairs_sample_the_bonded_boltzmann_distribution(device_id, device
         f"exp(-u/kT) gives {ideal_outside:.4f}")
 
 
+
+@pytest.mark.parametrize("device_id,device", _available_devices())
+@pytest.mark.parametrize("kT", [0.7, 1.0, 1.4])
+def test_temperature_switch_keeps_each_pair_in_detailed_balance(device_id, device, kT):
+    """With the temperature switch, each pair still samples K(T) exp(-u/kT).
+
+    The switch blends each rate between its low- and high-temperature values,
+    k(T) = (1 - g) k + g k_melt with g = (1 + tanh(alpha (T - Tmelt))) / 2. A pair
+    frozen at fixed separation is then a two-state chain with per-sweep probabilities
+    p_on = k_on(T) n dt exp(-u/kT) and p_off = k_off(T) n dt, so its bound fraction is
+    p_on / (p_on + p_off), provided forming, breaking and the Metropolis factor all use
+    the same temperature in a sweep. The rates follow DNA hybridization in form: a
+    temperature-independent on-rate and an off-rate that rises through the melting
+    temperature. A soft switch (alpha = 3) puts g at 0.14, 0.50 and 0.92 at the three
+    set temperatures, so the blend itself is tested, not only its two limits; ignoring
+    the switch would give a bound fraction near 0.94 at every temperature.
+    """
+    sep, cs, Tmelt, alpha = 1.2, 1, 1.0, 3.0
+    kon, koff, kon_melt, koff_melt = 200.0, 5.0, 200.0, 200.0
+    make_force = lambda: _harmonic_force(30.0, 1.0)
+    u_bond = _bond_energy(make_force, "R-R", sep, device)
+    pos, n_pairs, box_L = _pair_lattice(sep)
+    force = make_force()
+    sim, cell, thermo, n, dt = _make_sim(
+        pos, [0] * len(pos), ["R"], ["R-R"], box_L, kT=kT, seed=19,
+        frozen=True, device=device, bond_force=force)
+
+    updater = GPU_DyBondUpdater(hoomd.trigger.Periodic(cs), cell, thermo,
+                                use_set_temperature=True)
+    updater["R", "R"] = dict(bond=force, bond_typename="R-R", kon=kon, koff=koff,
+                             rmin=0.8, rmax=1.3, r0=1.0, metropolisFlag=True,
+                             selfAvoidFlag=True, Tmelt=Tmelt, alpha=alpha,
+                             kon_melt=kon_melt, koff_melt=koff_melt)
+    spec = updater["R", "R"]
+    sim.operations.updaters.append(updater)
+
+    sim.run(2000)                                   # burn in
+    samples = []
+    for _ in range(2000):
+        sim.run(5)
+        samples.append(spec.bonds)
+    measured = float(np.mean(samples)) / n_pairs
+
+    g = 0.5 * (1.0 + np.tanh(alpha * (kT - Tmelt)))
+    p_on = ((1 - g) * kon + g * kon_melt) * cs * dt * np.exp(-u_bond / kT)
+    p_off = ((1 - g) * koff + g * koff_melt) * cs * dt
+    ideal = p_on / (p_on + p_off)
+    # Tolerance about 7 standard errors, and below the 0.04 a Metropolis factor taken
+    # at a different temperature from the switch would shift it at kT = 0.7 or 1.4.
+    assert abs(measured - ideal) < 0.015, (
+        f"[{device_id}] kT = {kT}: bound fraction {measured:.4f}, switch and Metropolis "
+        f"at the set temperature give {ideal:.4f} (g = {g:.3f}, U_b = {u_bond:.4f})")
+
+
 @pytest.mark.parametrize("device_id,device", _available_devices())
 @pytest.mark.parametrize("potential", sorted(BOND_POTENTIALS))
 def test_bond_potential_selects_matching_plugin_class(device_id, device, potential):
