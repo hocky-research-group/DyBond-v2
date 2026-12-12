@@ -44,33 +44,59 @@ Two further caveats apply to the implementation. Priorities are drawn in the pre
 
 ## Installation
 
-To set up, compile, and install the plugin:
+DyBond-v2 is a HOOMD-blue plugin: it is compiled against an installed HOOMD-blue and
+installed into it. HOOMD-blue is not on PyPI; conda-forge is the supported route here.
 
-### 1. Set Up Python & HOOMD-blue Environment
-Ensure you have Python and **HOOMD-blue v4 or newer** installed. The required build and test dependencies are:
-* **HOOMD-blue** (v4.0.0 or newer)
-* **CMake** (v3.9 or newer)
-* **Eigen3**
-* **pybind11**
-* **NumPy**
-* **GSD**
-* **pytest**
+### Tested configurations
 
-Please refer to the [HOOMD-blue Installation Documentation](https://hoomd-blue.readthedocs.io/) for detailed guides on setting up your environment (e.g., using Conda/Miniforge).
+| Platform | HOOMD-blue | Compiler | Python | Device |
+|---|---|---|---|---|
+| Linux x86_64 (Apptainer image `cuda12.8.1-cudnn9.8.0-ubuntu24.04.2`) | 5.3.1, conda-forge GPU build | conda-forge `gxx` 14.4, `cuda-nvcc` 12.8 | 3.13 | NVIDIA A100 and CPU |
+| macOS 26 arm64 | 5.3.1 and 7.2.2, conda-forge CPU builds | conda-forge `clang++` 21 | 3.12 | CPU |
 
-### 2. Build and Install
-Activate your target Python environment and run the installation script from the repository root:
+HOOMD-blue 4 or newer is required. GPU builds have been tested with CUDA 12.8 only. DyBond-v2 compiles against the HIP compatibility headers that HOOMD-blue
+ships, so a HOOMD-blue release without them will need a port.
+
+### CPU (Linux or macOS)
+
 ```bash
-conda activate <env_name>
+conda create -n dybond -c conda-forge python=3.12 hoomd cmake "eigen=3" pybind11 gsd numpy pytest cxx-compiler
+conda activate dybond
 bash install.sh
+cd tests && python -m pytest
 ```
-*Note: `install.sh` performs the following steps automatically:*
-- *Clears build caches to prevent cross-environment compiler/linker pollution.*
-- *Verifies that all required dependencies are installed, attempting to automatically download any missing packages via `mamba` or `conda` if you are in an active Conda environment.*
-- *Performs a safety check to verify that the active CUDA compiler (`nvcc`) version matches the CUDA version that your HOOMD-blue installation was built with to prevent compiler errors.*
-- *Compiles the dynamic bonding plugin and installs it into the active environment's `site-packages`.*
 
----
+### GPU (Linux, NVIDIA)
+
+The packages below match the tested GPU configuration.
+
+```bash
+conda create -n dybond -c conda-forge python=3.13 "hoomd=*=gpu*" "cuda-version=12.8" cuda-nvcc \
+    cmake "eigen=3" pybind11 gsd numpy pytest cxx-compiler
+conda activate dybond
+bash install.sh
+cd tests && python -m pytest      # the CPU/GPU agreement test runs only where a GPU is visible
+```
+
+### `install.sh`
+
+The script builds against the HOOMD-blue of the active interpreter (`python3`, or `PYTHON` if
+set) and installs into it. It checks for `cmake`, `hoomd`, `numpy`, `pybind11`, and `gsd`, and
+stops with a message if any is missing; it never installs or replaces packages. It warns when
+`nvcc` and HOOMD-blue's CUDA version differ. The build is portable by default; set
+`DYBOND_ARCH=native` (or, for example, `x86-64-v3`) to tune for a processor family.
+
+### Pitfalls
+
+- **Compiler family.** A plugin must be compiled with the compiler family HOOMD-blue was built
+  with. With a different one, C++ names can be mangled differently, and the link fails with
+  undefined `hoomd::BondedGroupData<...>` symbols (seen with Apple clang 17 against conda-forge
+  HOOMD-blue, built with clang 21). With a conda-forge HOOMD-blue install `cxx-compiler`;
+  `install.sh` then uses it unless `CXX` is set.
+- **Eigen 3.** HOOMD-blue's CMake package requires Eigen 3. A current conda-forge environment
+  may install Eigen 5, which CMake reports as an incompatible version; install `eigen=3`.
+- **One Python.** The module is a Python extension module and does not link `libpython`, so it
+  loads in interpreters that embed Python statically, such as conda's on macOS.
 
 ## Quick Start Example
 

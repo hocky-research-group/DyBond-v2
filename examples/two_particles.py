@@ -3,8 +3,11 @@ import hoomd.md
 import hoomd.dybond as dyb_gpu
 import numpy as np
 
-# 1. Initialize GPU device and simulation
-device = hoomd.device.GPU()
+# 1. Initialize the device (a GPU when this HOOMD-blue build has one) and simulation
+if hoomd.version.gpu_enabled and hoomd.device.GPU.get_available_devices():
+    device = hoomd.device.GPU()
+else:
+    device = hoomd.device.CPU()
 sim = hoomd.Simulation(device=device, seed=42)
 
 # 2. Build snapshot with two particles of types A and B
