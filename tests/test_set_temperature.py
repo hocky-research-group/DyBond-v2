@@ -152,6 +152,37 @@ def test_set_temperature_ignores_the_thermo_filter_degrees_of_freedom(device):
     assert _num_bonds(sim) == 1
 
 
+@pytest.mark.parametrize("kT", [float("nan"), float("inf"), -1.0])
+def test_invalid_set_kT_is_refused_at_attach(kT):
+    """The set kT enters exp(-u/kT) and the switch; it must be finite and non-negative.
+
+    A NaN kT makes the Metropolis rejection false, so every eligible bond would form.
+    """
+    sim, langevin, nlist, thermo, harm = _hot_pair_sim(hoomd.device.CPU, set_kT=T_COLD)
+    langevin.kT = kT
+    sim.operations.updaters.append(_updater(nlist, thermo, harm))
+    with pytest.raises(ValueError, match=r"kT .*finite and non-negative"):
+        sim.run(1)
+
+
+def test_invalid_set_kT_from_a_variant_is_refused_at_that_sweep():
+    """kT is evaluated at every sweep, so a later NaN is refused at the next sweep."""
+    sim, langevin, nlist, thermo, harm = _hot_pair_sim(hoomd.device.CPU, set_kT=T_COLD)
+    sim.operations.updaters.append(_updater(nlist, thermo, harm))
+    sim.run(1)
+    langevin.kT = float("nan")
+    with pytest.raises(ValueError, match=r"kT .*finite and non-negative"):
+        sim.run(1)
+
+
+def test_zero_set_kT_stops_reactions_without_error():
+    """A quench to kT = 0 is a valid thermostat setting; no bond forms or breaks."""
+    sim, langevin, nlist, thermo, harm = _hot_pair_sim(hoomd.device.CPU, set_kT=0.0)
+    sim.operations.updaters.append(_updater(nlist, thermo, harm))
+    sim.run(3)
+    assert _num_bonds(sim) == 0
+
+
 @pytest.mark.parametrize("device", DEVICES)
 def test_flag_off_follows_kinetic_temperature(device):
     """Flag off: the hot kinetic temperature blocks binding despite a cold thermostat."""

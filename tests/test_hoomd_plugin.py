@@ -816,6 +816,30 @@ def test_negative_or_non_finite_rate_is_refused(name, value):
         sim.run(1)
 
 
+@pytest.mark.parametrize("dt", [float("nan"), float("inf"), 0.0])
+def test_invalid_dt_is_refused_at_attach(dt):
+    """The per-sweep probabilities are k dt period; dt must be finite and positive.
+
+    A NaN dt makes every comparison false, so every eligible bond would form and none
+    break; a zero or negative dt silently stops both directions. (HOOMD itself refuses a
+    negative dt when the integrator attaches, so that case is covered between runs.)
+    """
+    sim, _ = _frozen_pair_updater(dict(kon=10.0, koff=10.0))
+    sim.operations.integrator.dt = dt
+    with pytest.raises(ValueError, match=r"dt .*finite and positive"):
+        sim.run(1)
+
+
+@pytest.mark.parametrize("dt", [float("nan"), -0.001, 0.0])
+def test_invalid_dt_set_between_runs_is_refused(dt):
+    """dt is read at every sweep, so a later invalid value is refused at the next sweep."""
+    sim, _ = _frozen_pair_updater(dict(kon=10.0, koff=10.0))
+    sim.run(1)
+    sim.operations.integrator.dt = dt
+    with pytest.raises(ValueError, match=r"dt .*finite and positive"):
+        sim.run(1)
+
+
 def test_rate_cap_is_rechecked_when_dt_changes():
     """The per-sweep probability uses the integrator's current dt, so the cap must too.
 

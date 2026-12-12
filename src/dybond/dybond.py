@@ -275,7 +275,13 @@ class DyBondUpdater(operation.Updater):
                              f"method in the integrator, found {len(thermostats)}; pass "
                              "use_set_temperature=False to use the kinetic temperature")
         self._check_thermostat_covers_reactive_particles(thermostats[0])
-        return float(thermostats[0].kT(timestep))
+        kT = float(thermostats[0].kT(timestep))
+        # NaN would make the Metropolis rejection false and accept every formation; kT = 0
+        # is a valid quench and stops reactions in C++.
+        if not (math.isfinite(kT) and kT >= 0):
+            raise ValueError(f"use_set_temperature: the thermostat's kT = {kT} at timestep "
+                             f"{timestep}; kT must be finite and non-negative")
+        return kT
 
     def _check_thermostat_covers_reactive_particles(self, thermostat):
         """Checks that the thermostat integrates every reactive particle.
@@ -314,13 +320,18 @@ class DyBondUpdater(operation.Updater):
         """Return the dt of the active integrator, looked up at each call.
 
         Replacing sim.operations.integrator or assigning its dt is followed; no integrator is
-        an error.
+        an error, and so is a dt that is not finite and positive: the per-sweep
+        probabilities are k dt period, which a NaN dt would make accept every formation and
+        no break, and a negative or zero dt would turn off.
         """
         integrator = self._simulation.operations.integrator
         if integrator is None:
             raise ValueError("DyBond rates need the integrator's dt, but the simulation has "
                              "no integrator")
-        return float(integrator.dt)
+        dt = float(integrator.dt)
+        if not (math.isfinite(dt) and dt > 0):
+            raise ValueError(f"DyBond: integrator dt = {dt}; dt must be finite and positive")
+        return dt
 
     def _apply_dt_source(self):
         """Give C++ a per-sweep callback that returns the active integrator's dt."""
