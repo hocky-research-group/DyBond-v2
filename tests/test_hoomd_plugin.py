@@ -1292,6 +1292,47 @@ def test_exclusion_added_after_attach_is_refused_at_the_next_sweep():
         sim.run(1)
 
 
+
+def _integrator_lj(sim):
+    """The LJ pair force in sim's integrator."""
+    return next(f for f in sim.operations.integrator.forces if isinstance(f, hoomd.md.pair.LJ))
+
+
+def test_pair_interaction_that_bonding_switches_off_is_refused():
+    """Forming a bond must change the MD energy by exactly the bond energy u(r).
+
+    A bond exclusion on a pair force's neighbor list removes the pair interaction w(r)
+    between the two sites once they bond, so the energy changes by u - w while the
+    Metropolis factor uses u alone. Here the A-B WCA reaches past rmin, inside the
+    window, so the bonded populations would be weighted wrongly.
+    """
+    sim, updater = _frozen_pair_updater(dict(kon=10.0, koff=10.0))
+    updater.nlist.exclusions = ["bond"]
+    with pytest.raises(ValueError, match=r"'bond'.*A.*B"):
+        sim.run(1)
+
+
+def test_bond_exclusion_with_no_interaction_inside_the_window_is_accepted():
+    """With the A-B pair cut off at or below rmin, bonding inside the window removes nothing."""
+    sim, updater = _frozen_pair_updater(dict(kon=10.0, koff=10.0))
+    updater.nlist.exclusions = ["bond"]
+    _integrator_lj(sim).r_cut[("A", "B")] = 0.5
+    sim.run(2)
+    assert sim.timestep == 2
+
+
+@pytest.mark.parametrize("exclusion", ["1-3", "1-4"])
+def test_pair_force_excluding_bond_paths_is_refused(exclusion):
+    """A 1-3 or 1-4 exclusion on a pair force switches off interactions with third
+    particles whenever a dynamic bond forms, which the bond energy does not account for,
+    even when DyBond's own neighbor list has no such exclusion."""
+    sim, _ = _frozen_pair_updater(dict(kon=10.0, koff=10.0))
+    lj = _integrator_lj(sim)
+    lj.nlist = hoomd.md.nlist.Cell(buffer=0.4, exclusions=[exclusion])
+    with pytest.raises(ValueError, match=f"'{exclusion}'"):
+        sim.run(1)
+
+
 def _integrator_harmonic(sim):
     """The Harmonic bond force in sim's integrator."""
     return next(f for f in sim.operations.integrator.forces
@@ -1515,6 +1556,122 @@ def test_metropolis_uses_attached_bond_potential(device_id, device, potential):
         f"[{device_id}/{potential}] bound fraction {measured:.3f} != 0.5 "
         f"predicted from the measured bond energy U_b = {u_bond:.4f} "
         f"at kT = {temp:.4f}")
+
+
+
+# Pair interaction between the two sites of each moving pair: (sigma, r_cut, exclusions)
+# of a WCA term, or None for no interaction.
+_MOVING_PAIR_CASES = {
+    "no_interaction": None,
+    "interaction_kept_when_bonded": (1.0, 2.0 ** (1.0 / 6.0), []),
+    "bond_exclusion_cut_below_rmin": (0.6, 0.6 * 2.0 ** (1.0 / 6.0), ["bond"]),
+}
+
+
+def _torus_pair_weights(L, kbond, r0, kT, wca, rmin, rmax, n_grid=160):
+    """Configurational integrals of one pair's relative coordinate on a periodic cube.
+
+    L (float): box side; the minimum-image separation ranges over the cube.
+    kbond, r0 (float): harmonic bond U = kbond/2 (r - r0)^2.
+    kT (float): temperature.
+    wca (tuple or None): (sigma, r_cut, exclusions) of a shifted WCA pair term.
+    rmin, rmax (float): the reaction window.
+    Returns:
+        tuple: (bonded integral, bonded integral inside the window, free integral).
+    """
+    x = (np.arange(n_grid) + 0.5) / n_grid * L - L / 2.0
+    X, Y, Z = np.meshgrid(x, x, x, indexing="ij", sparse=True)
+    r = np.sqrt(X ** 2 + Y ** 2 + Z ** 2)
+    dv = (L / n_grid) ** 3
+    bonded = np.exp(-0.5 * kbond * (r - r0) ** 2 / kT)
+    free = np.ones_like(r)
+    if wca is not None:
+        sigma, r_cut, exclusions = wca
+        lj = lambda d: 4.0 * ((sigma / d) ** 12 - (sigma / d) ** 6)
+        free = np.exp(-np.where(r < r_cut, lj(r) - lj(r_cut), 0.0) / kT)
+        if "bond" not in exclusions:
+            bonded = bonded * free
+    window = (r > rmin) & (r < rmax)
+    return bonded.sum() * dv, (bonded * window).sum() * dv, free.sum() * dv
+
+
+@pytest.mark.parametrize("device_id,device", _available_devices())
+@pytest.mark.parametrize("case", sorted(_MOVING_PAIR_CASES))
+def test_moving_pairs_sample_the_bonded_boltzmann_distribution(device_id, device, case):
+    """Under MD, bonding and positions together follow exp(-U/kT) times K per bond.
+
+    Each of 16 A_i-B_i pairs reacts only with itself and interacts with no other pair,
+    so each is an independent pair on the periodic box. Bonding and breaking are
+    confined to rmin < r < rmax, but the equilibrium they sample is not: the bound and
+    free populations are related by
+
+        P_bound / P_free = K * int exp(-[u(r) + w(r)]/kT) dr / int exp(-w(r)/kT) dr,
+
+    with K = k_on/k_off, u the bond energy, w the pair interaction the two sites feel
+    while bonded and free (dropped from the bonded integral when a bond exclusion
+    removes it), and both integrals over the whole box. A soft bond puts about two
+    thirds of the bonded weight outside the window, so a window-limited integral would
+    give P_bound near 0.3 instead of 0.55, and the bonded separations must follow
+    exp(-u/kT) outside the window as well as inside.
+    """
+    wca = _MOVING_PAIR_CASES[case]
+    n_pairs, L, kT, cs = 16, 5.0, 1.0, 10
+    kbond, r0, rmin, rmax = 4.0, 1.0, 0.8, 1.3
+    K, koff = 8.0, 0.2
+    types = [f"{s}{i}" for i in range(n_pairs) for s in "AB"]
+    bond_types = [f"A{i}-B{i}" for i in range(n_pairs)]
+    harm = hoomd.md.bond.Harmonic()
+    for bt in bond_types:
+        harm.params[bt] = dict(k=kbond, r0=r0)
+    pos = np.random.default_rng(3).uniform(-L / 2.0, L / 2.0, (2 * n_pairs, 3))
+    sim, cell, thermo, n, dt = _make_sim(
+        pos, list(range(2 * n_pairs)), types, bond_types, L, kT=kT, seed=41,
+        device=device, bond_force=harm)
+    sim.operations.integrator.dt = 0.005        # 2000 tau sampled, after a 100 tau burn-in
+    lj = _integrator_lj(sim)
+    for a, b in itertools.combinations_with_replacement(types, 2):
+        partners = a[0] != b[0] and a[1:] == b[1:]
+        if partners and wca is not None:
+            lj.params[(a, b)] = dict(epsilon=1.0, sigma=wca[0])
+            lj.r_cut[(a, b)] = wca[1]
+        else:
+            lj.params[(a, b)] = dict(epsilon=0.0, sigma=1.0)
+            lj.r_cut[(a, b)] = 0.0
+    cell.exclusions = [] if wca is None else wca[2]
+
+    updater = GPU_DyBondUpdater(hoomd.trigger.Periodic(cs), cell, thermo,
+                                use_set_temperature=True)
+    for i in range(n_pairs):
+        updater[f"A{i}", f"B{i}"] = dict(
+            bond=harm, bond_typename=bond_types[i], kon=K * koff, koff=koff,
+            rmin=rmin, rmax=rmax, r0=r0, metropolisFlag=True, selfAvoidFlag=False)
+    sim.operations.updaters.append(updater)
+
+    sim.run(20000)                                  # burn in
+    n_samples, interval = 4000, 100
+    n_bound, n_outside = 0, 0
+    for _ in range(n_samples):
+        sim.run(interval)
+        snap = sim.state.get_snapshot()
+        group = np.asarray(snap.bonds.group)
+        if len(group) == 0:
+            continue
+        d = snap.particles.position[group[:, 0]] - snap.particles.position[group[:, 1]]
+        r = np.linalg.norm(d - L * np.round(d / L), axis=1)
+        n_bound += len(r)
+        n_outside += int(np.sum((r <= rmin) | (r >= rmax)))
+    p_bound = n_bound / (n_samples * n_pairs)
+    outside = n_outside / n_bound
+
+    z_bonded, z_bonded_window, z_free = _torus_pair_weights(L, kbond, r0, kT, wca, rmin, rmax)
+    ideal_p_bound = K * z_bonded / (K * z_bonded + z_free)
+    ideal_outside = 1.0 - z_bonded_window / z_bonded
+    assert abs(p_bound - ideal_p_bound) < 0.04, (
+        f"[{device_id}/{case}] P_bound = {p_bound:.4f}, Boltzmann weight over the whole "
+        f"box gives {ideal_p_bound:.4f}")
+    assert abs(outside - ideal_outside) < 0.03, (
+        f"[{device_id}/{case}] bonded fraction outside the window = {outside:.4f}, "
+        f"exp(-u/kT) gives {ideal_outside:.4f}")
 
 
 @pytest.mark.parametrize("device_id,device", _available_devices())

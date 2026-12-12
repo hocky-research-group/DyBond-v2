@@ -329,6 +329,7 @@ class DyBondUpdater(operation.Updater):
                 raise RuntimeError("DyBond: the DyBond updater no longer exists")
             dt = updater._integrator_dt()
             updater._check_exclusions()
+            updater._check_pair_exclusions()
             updater._check_bond_forces()
             if dt != updater._checked_dt:
                 updater._check_sweep_probabilities(dt)
@@ -512,6 +513,48 @@ class DyBondUpdater(operation.Updater):
                 "give DyBond a neighbor list without them (exclusions fixed by static "
                 "topology, such as 'body', are fine)")
 
+    def _check_pair_exclusions(self):
+        '''
+        Checks that forming a bond changes the MD energy by the bond energy alone.
+
+        The Metropolis factor uses the bond energy u(r). A pair force whose neighbor list
+        excludes bonded pairs drops the interaction w(r) between two sites once they bond,
+        so the energy changes by u - w instead. That is harmless only when w is zero
+        wherever bonds form, i.e. the pair's cutoff is at or below rmin. A 1-3 or 1-4
+        exclusion drops interactions with third particles, which no cutoff on the
+        reactive pair rules out. Runs at attach and at every sweep.
+
+        Raises:
+            ValueError: a pair force in the integrator excludes 1-3 or 1-4 pairs, or
+                excludes bonded pairs while interacting between a reaction's types
+                beyond its rmin.
+        '''
+        integrator = self._simulation.operations.integrator
+        forces = [] if integrator is None else list(integrator.forces)
+        for force in forces:
+            if not isinstance(force, hoomd.md.pair.Pair):
+                continue
+            exclusions = list(force.nlist.exclusions)
+            paths = [e for e in exclusions if e in _BOND_PATH_EXCLUSIONS]
+            if paths:
+                raise ValueError(
+                    f"DyBond: pair force {type(force).__name__} excludes "
+                    f"{', '.join(repr(e) for e in paths)} pairs, so a dynamic bond switches "
+                    "off interactions with third particles that the bond energy does not "
+                    "account for; use a neighbor list without them")
+            if 'bond' not in exclusions:
+                continue
+            for bond in self.dybonds:
+                for (a, b) in bond.names:
+                    r_cut = float(force.r_cut[(a, b)])
+                    if r_cut > bond.rmin:
+                        raise ValueError(
+                            f"DyBond: pair force {type(force).__name__} excludes 'bond' "
+                            f"pairs and acts between {a} and {b} up to r_cut = {r_cut:g}, "
+                            f"beyond rmin = {bond.rmin:g}, so bonding inside the window "
+                            "removes an interaction the Metropolis factor does not include; "
+                            "remove the 'bond' exclusion or cut the pair off at or below rmin")
+
     def _check_bond_forces(self):
         '''
         Checks that molecular dynamics applies the bond potential DyBond weighs bonds with.
@@ -585,6 +628,7 @@ class DyBondUpdater(operation.Updater):
                 self._set_temperature(self._simulation.timestep)
             self._check_sweep_probabilities(dt)
             self._check_exclusions()
+            self._check_pair_exclusions()
             self._check_bond_forces()
             self._check_bond_energy_sign()
             self._check_initial_dynamic_bonds()
