@@ -173,11 +173,24 @@ void DyBond<bond_class>::findBondsToMake(std::vector<std::pair<idx, idx>>& toAdd
         {
         // Every free, compatible pair inside the window gets its own trial, keyed by
         // the time step and the sorted pair of tags. Each accepted pair also draws a
-        // priority from the same stream. Accepted pairs are claimed in order of
-        // (priority, lower tag, higher tag), each one forming a bond if both of its
-        // sites are still free. The outcome is independent of particle order and
-        // equals the GPU path, which reaches the same matching by rounds of mutual
-        // choice.
+        // priority from the same stream. The reaction's breaks have already freed
+        // their sites at their own priorities, so an accepted pair is eligible only
+        // if it comes after the breaks at its sites and is not itself a pair that
+        // broke. Eligible pairs are claimed in order of (priority, lower tag, higher
+        // tag), each forming a bond if both of its sites are still free: one pass
+        // over the reaction's pairs, bonded or free, in random order. The outcome
+        // is independent of particle order and equals the GPU path, which reaches
+        // the same matching by rounds of mutual choice.
+        if (m_release_priority.getNumElements() < N)
+            {
+            recordReleases(std::vector<int4>(), timestep, N);
+            }
+        ArrayHandle<Scalar> h_releasePriority(m_release_priority,
+                                              access_location::host,
+                                              access_mode::read);
+        ArrayHandle<idx> h_releasePartner(m_release_partner,
+                                          access_location::host,
+                                          access_mode::read);
         std::vector<std::tuple<Scalar, idx, idx>> accepted;
         for (idx i = 0; i < shuffled_particles.size(); i++)
             {
@@ -243,7 +256,14 @@ void DyBond<bond_class>::findBondsToMake(std::vector<std::pair<idx, idx>>& toAdd
                     {
                     continue;
                     }
-                accepted.emplace_back(uniform(rng), lo, hi);
+                Scalar priority = uniform(rng);
+                if (h_releasePartner.data[tagA] == tagB
+                    || priority <= h_releasePriority.data[tagA]
+                    || priority <= h_releasePriority.data[tagB])
+                    {
+                    continue;
+                    }
+                accepted.emplace_back(priority, lo, hi);
                 }
             }
         std::sort(accepted.begin(), accepted.end());
@@ -738,10 +758,20 @@ void DyBondGPU<bond_type>::findBondsToMake(std::vector<std::pair<idx, idx>>& toA
     if (m_flag_all_pairs)
         {
         // Rounds of per-pair trials among the sites still free, each forming the
-        // bonds where both ends kept the same accepted pair, until a round forms
-        // none. The trials are keyed by time step and pair, so every round sees the
-        // same accepted pairs and priorities, and the rounds end in the matching the
-        // CPU path builds by claiming accepted pairs in priority order.
+        // bonds where both ends kept the same eligible accepted pair, until a round
+        // forms none. The trials are keyed by time step and pair, so every round
+        // sees the same accepted pairs and priorities, and the rounds end in the
+        // matching the CPU path builds by claiming eligible pairs in priority order.
+        if (m_release_priority.getNumElements() < N)
+            {
+            recordReleases(std::vector<int4>(), timestep, N);
+            }
+        ArrayHandle<Scalar> d_releasePriority(m_release_priority,
+                                              access_location::device,
+                                              access_mode::read);
+        ArrayHandle<idx> d_releasePartner(m_release_partner,
+                                          access_location::device,
+                                          access_mode::read);
         idx made = 0;
         while (true)
             {
@@ -751,6 +781,7 @@ void DyBondGPU<bond_type>::findBondsToMake(std::vector<std::pair<idx, idx>>& toA
                                               d_neighborOffset.data, d_bondRanks.data, d_molTags.data,
                                               d_dybondParticleTags.data, d_dybond_params, box,
                                               d_properties.data, translational_dof, timestep,
+                                              d_releasePriority.data, d_releasePartner.data,
                                               d_cand_partner.data, 256, m_stream);
             gpu_dybond_mutual_match(m_dybondParticleTags.size(), d_dybondParticleTags.data,
                                     d_cand_partner.data, d_bondRanks.data, d_bondsToMake.data,

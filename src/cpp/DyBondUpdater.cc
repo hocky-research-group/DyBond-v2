@@ -180,8 +180,19 @@ void DyBondUpdater::update(uint64_t timestep)
     std::vector<idx> shuffled_indices = getShuffledIndices(m_DyBonds.size(), timestep);
     for (const auto& i : shuffled_indices)
         {
-        findBondsToMake(m_DyBonds[i], allBondPairsToMake[i], properties, translational_dof, timestep);
-        findBondsToBreak(m_DyBonds[i], allBondTagsToBreak[i], allBrokenEvents[i], properties, translational_dof, timestep);
+        if (m_DyBonds[i]->getAllPairsFlag())
+            {
+            // Breaks first: they do not depend on the makes, and each records the
+            // priority at which it frees its sites for the reaction's pairs.
+            findBondsToBreak(m_DyBonds[i], allBondTagsToBreak[i], allBrokenEvents[i], properties, translational_dof, timestep);
+            m_DyBonds[i]->recordReleases(allBrokenEvents[i], timestep, m_pdata->getN());
+            findBondsToMake(m_DyBonds[i], allBondPairsToMake[i], properties, translational_dof, timestep);
+            }
+        else
+            {
+            findBondsToMake(m_DyBonds[i], allBondPairsToMake[i], properties, translational_dof, timestep);
+            findBondsToBreak(m_DyBonds[i], allBondTagsToBreak[i], allBrokenEvents[i], properties, translational_dof, timestep);
+            }
         }
 
     breakBonds(allBrokenEvents, timestep);

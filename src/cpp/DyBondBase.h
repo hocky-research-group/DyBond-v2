@@ -43,6 +43,13 @@ class DyBondBase
     void setAllPairsFlag(bool flag);
     void setR0(Scalar r0);
     void setStreamIndex(idx index);
+    bool getAllPairsFlag() const
+        {
+        return m_flag_all_pairs;
+        }
+    void recordReleases(const std::vector<int4>& brokenEvents,
+                        uint64_t timestep,
+                        idx num_particles);
     long unsigned int getNumBonds();
     virtual void setGPUStruct() {};
 
@@ -114,12 +121,20 @@ class DyBondBase
     /// the CPU and GPU candidate searches.
     bool m_flag_self_avoiding = true;
     bool m_flag_nearest_neighbor = true;
-    /// Give every free pair inside [rmin, rmax] its own formation trial, so a site
-    /// with m candidate partners binds at m times the single-pair rate, as the
-    /// per-pair two-state model requires. Accepted pairs that share a site are
-    /// resolved by a priority drawn from the pair's own random stream. When off,
+    /// Treat every candidate pair inside [rmin, rmax], bonded or free, as its own
+    /// two-state system, visited once per sweep in the order of a priority drawn
+    /// from the pair's random stream: a bonded pair breaks with P_off, a free pair
+    /// whose sites are both free forms with P_on. The sweep is then reversible with
+    /// respect to the per-pair equilibrium constants at any step size. When off,
     /// each free site proposes a single partner (nearest r0, or first found).
     bool m_flag_all_pairs = true;
+    /// Per site, the priority of the bond of this reaction that broke at it in the
+    /// current sweep (0 if none), and that bond's other site (0xffffffff if none).
+    /// A free pair can form only after the breaks at its sites, and a pair that
+    /// broke in the sweep does not re-form in it.
+    GPUArray<Scalar> m_release_priority;
+    GPUArray<idx> m_release_partner;
+    std::vector<idx> m_released_tags;
     Scalar m_r0 = 1.0;
 
     bool m_flag_temperature = false;

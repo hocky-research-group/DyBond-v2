@@ -119,10 +119,13 @@ class DyBondUpdater(operation.Updater):
         '''
         Creates an instance of the dybond updater.
 
-        allPairs (bool): when True (default), every free pair inside [rmin, rmax]
-            gets its own formation trial, so a site with m candidate partners binds
-            at m times the single-pair rate, and accepted pairs sharing a site are
-            resolved by a per-pair random priority. When False, each free site
+        allPairs (bool): when True (default), every candidate pair inside
+            [rmin, rmax], bonded or free, is a two-state system visited once per
+            sweep in random order: a bonded pair breaks with P_off, a free pair
+            whose sites are both free forms with P_on. A site with m candidate
+            partners binds at m times the single-pair rate, and the sweep is
+            reversible with respect to the per-pair equilibrium constants at any
+            time step. When False, each free site
             proposes one partner, chosen by nearestNeighbor (nearest the rest length
             if True, else the first found).
         NOTE: Not tested for running using multiple GPU's using MPI

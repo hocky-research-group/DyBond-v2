@@ -477,6 +477,77 @@ def test_single_reaction_star_matches_pair_partition_function(device_id, device,
         f"pair partition function gives {ideal:.4f}")
 
 
+def _mean_bonds_per_unit(device, unit, unit_types, p, seed):
+    """Long-run mean dynamic-bond count of frozen copies of one unit.
+
+    Args:
+        device (type): hoomd device class to run on.
+        unit (list[list[float]]): site positions of one unit, inside a cube of
+            side 4 so copies on a spacing-6 lattice stay out of range.
+        unit_types (list[int]): type id of each site, 0 for A and 1 for B.
+        p (float): per-sweep formation and breaking probability (K = 1).
+        seed (int): simulation and reaction seed.
+
+    Returns:
+        float: bonds per unit, averaged over samples and units.
+    """
+    n_side, dx = 4, 6.0
+    L = n_side * dx
+    origins = (np.array(list(itertools.product(range(n_side), repeat=3)), float)
+               + 0.5) * dx - L / 2
+    pos = (origins[:, None, :] + np.asarray(unit, float)[None, :, :]).reshape(-1, 3)
+    sim, cell, thermo, n, dt = _make_sim(
+        pos, list(unit_types) * len(origins), ["A", "B"], ["A-B"], L, seed=seed,
+        frozen=True, device=device)
+    bonder = DyBond(hoomd.trigger.Periodic(1), cell, thermo)
+    bonder.set_params(bond_type="A-B", A="A", B="B", nondybonds=0, r0=1.0,
+                      rmin=0.5, rmax=1.3, kspring=100.0, flag_temperature=0,
+                      flag_force=0, flag_metropolis=0, Tmelt=1.6, alpha=200.0,
+                      kon_init=p, kon_melt=0.0, koff_init=p, koff_melt=0.0,
+                      checksteps=1, dt=1.0,
+                      particle_clusterids=" ".join(str(i) for i in range(n)),
+                      self_avoiding=0, userseed=seed)
+    sim.operations.updaters.append(bonder)
+    sim.run(200)
+    n_samples, total = 3000, 0
+    for _ in range(n_samples):
+        sim.run(2)
+        total += bonder.get_bonds_made("A-B")
+    assert _max_valence(sim, n)[1] <= 1, "a site carried more than one dynamic bond"
+    return total / n_samples / len(origins)
+
+
+@pytest.mark.parametrize("device_id,device", _available_devices())
+def test_large_step_star_matches_pair_partition_function(device_id, device):
+    """The star keeps P(A bound) = mK/(1 + mK) at a large per-sweep probability.
+
+    With P_on = P_off = 0.3 and m = 4, resolving all of a reaction's makes before
+    its breaks gives P_bound/P_free = (1 - (1 - P_on)^m)/P_off, so P(A bound) =
+    0.717. A single pass over every candidate pair, bonded or free, in random
+    order is reversible at any step and gives the partition-function value 0.8.
+    """
+    unit = [[0.0, 0.0, 0.0]] + _STAR_DIRECTIONS[4]
+    measured = _mean_bonds_per_unit(device, unit, [0, 1, 1, 1, 1], 0.3, seed=47)
+    assert abs(measured - 0.8) < 0.02, (
+        f"[{device_id}] P(A bound) = {measured:.4f}, partition function gives 0.8")
+
+
+@pytest.mark.parametrize("device_id,device", _available_devices())
+def test_large_step_square_matches_monomer_dimer_distribution(device_id, device):
+    """A ring of four candidate pairs samples its matchings with equal weight.
+
+    With K = 1 the square's matchings (empty, four single bonds, two pairs of
+    opposite bonds) are equally likely, so the mean bond count is 8/7. Its
+    candidate graph has a cycle, which a sweep that resolves simultaneous makes
+    cannot balance: at P_on = P_off = 0.3 that gives 1.093.
+    """
+    unit = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]
+    measured = _mean_bonds_per_unit(device, unit, [0, 1, 0, 1], 0.3, seed=53)
+    assert abs(measured - 8.0 / 7.0) < 0.02, (
+        f"[{device_id}] bonds per square = {measured:.4f}, "
+        f"monomer-dimer distribution gives {8.0 / 7.0:.4f}")
+
+
 #: Octahedral directions; neighbouring partners sit sqrt(2) apart, beyond rmax.
 _OCTAHEDRON = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
 

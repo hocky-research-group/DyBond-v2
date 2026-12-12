@@ -847,13 +847,17 @@ __global__ void gpu_dybond_pair_trials_kernel(unsigned int num_dybond_particles,
                                               const Scalar* d_properties,
                                               Scalar translational_dof,
                                               uint64_t timestep,
+                                              const Scalar* d_release_priority,
+                                              const idx* d_release_partner,
                                               idx* d_cand_partner)
     {
     // One thread per reactive site, over the full neighbor list. Every free,
     // compatible pair inside the window gets its own trial, keyed by the time step
     // and the sorted pair of tags, so both ends of a pair reach the same decision.
-    // Each accepted pair draws a priority from the same stream, and the site keeps
-    // the accepted partner of lowest priority, ties going to the lower tag.
+    // Each accepted pair draws a priority from the same stream. A pair is eligible
+    // only after the breaks of this reaction at its sites, and a pair that broke
+    // in this sweep does not re-form. The site keeps the eligible accepted partner
+    // of lowest priority, ties going to the lower tag.
     unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= num_dybond_particles)
         return;
@@ -922,6 +926,9 @@ __global__ void gpu_dybond_pair_trials_kernel(unsigned int num_dybond_particles,
         if (uniform(rng) >= P)
             continue;
         Scalar priority = uniform(rng);
+        if (d_release_partner[tagA] == j_tag || priority <= d_release_priority[tagA]
+            || priority <= d_release_priority[j_tag])
+            continue;
         if (priority < best_priority || (priority == best_priority && j_tag < best_tag))
             {
             best_priority = priority;
@@ -947,6 +954,8 @@ hipError_t gpu_dybond_pair_trials(unsigned int num_dybond_particles,
                                   const Scalar* d_properties,
                                   Scalar translational_dof,
                                   uint64_t timestep,
+                                  const Scalar* d_release_priority,
+                                  const idx* d_release_partner,
                                   idx* d_cand_partner,
                                   unsigned int block_size,
                                   hipStream_t stream)
@@ -956,7 +965,8 @@ hipError_t gpu_dybond_pair_trials(unsigned int num_dybond_particles,
     hipLaunchKernelGGL((gpu_dybond_pair_trials_kernel<bond_class>), grid, threads, 0, stream,
                        num_dybond_particles, d_pos, d_rtag, d_tag, d_n_neigh, d_nl, d_head_list,
                        d_rank, d_molTags, d_dybondParticleTags, d_params, box, d_properties,
-                       translational_dof, timestep, d_cand_partner);
+                       translational_dof, timestep, d_release_priority, d_release_partner,
+                       d_cand_partner);
     return hipSuccess;
     }
 
@@ -1254,6 +1264,7 @@ template hipError_t gpu_dybond_pair_trials<md::EvaluatorBondFENE>(
     const idx* d_molTags, const idx* d_dybondParticleTags,
     const DyBondParams<md::EvaluatorBondFENE>* d_params, const BoxDim box,
     const Scalar* d_properties, Scalar translational_dof, uint64_t timestep,
+    const Scalar* d_release_priority, const idx* d_release_partner,
     idx* d_cand_partner, unsigned int block_size, hipStream_t stream);
 template hipError_t gpu_dybond_pair_trials<md::EvaluatorBondHarmonic>(
     unsigned int num_dybond_particles, const Scalar4* d_pos, const idx* d_rtag, const idx* d_tag,
@@ -1261,6 +1272,7 @@ template hipError_t gpu_dybond_pair_trials<md::EvaluatorBondHarmonic>(
     const idx* d_molTags, const idx* d_dybondParticleTags,
     const DyBondParams<md::EvaluatorBondHarmonic>* d_params, const BoxDim box,
     const Scalar* d_properties, Scalar translational_dof, uint64_t timestep,
+    const Scalar* d_release_priority, const idx* d_release_partner,
     idx* d_cand_partner, unsigned int block_size, hipStream_t stream);
 template hipError_t gpu_dybond_pair_trials<md::EvaluatorBondTether>(
     unsigned int num_dybond_particles, const Scalar4* d_pos, const idx* d_rtag, const idx* d_tag,
@@ -1268,6 +1280,7 @@ template hipError_t gpu_dybond_pair_trials<md::EvaluatorBondTether>(
     const idx* d_molTags, const idx* d_dybondParticleTags,
     const DyBondParams<md::EvaluatorBondTether>* d_params, const BoxDim box,
     const Scalar* d_properties, Scalar translational_dof, uint64_t timestep,
+    const Scalar* d_release_priority, const idx* d_release_partner,
     idx* d_cand_partner, unsigned int block_size, hipStream_t stream);
 
 __global__ void gpu_scatter_ranks_kernel(idx* d_bond_ranks,

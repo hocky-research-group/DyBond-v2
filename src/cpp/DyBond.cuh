@@ -141,6 +141,8 @@ hipError_t gpu_dybond_pair_trials(unsigned int num_dybond_particles,
                                   const Scalar* d_properties,
                                   Scalar translational_dof,
                                   uint64_t timestep,
+                                  const Scalar* d_release_priority,
+                                  const idx* d_release_partner,
                                   idx* d_cand_partner,
                                   unsigned int block_size,
                                   hipStream_t stream = 0);
