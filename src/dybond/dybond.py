@@ -6,25 +6,69 @@ import hoomd
 from hoomd import operation
 from hoomd.md import _md
 from hoomd.logging import log, Loggable, modify_namespace;
+import weakref
 
 __all__ = ['DyBond', 'DyBondUpdater']
 
 class DyBond(metaclass = Loggable):
-    def __init__(self,name,bond,kon,koff,rmin,rmax,nameA=None,nameB=None,
-                 metropolisFlag = True,forceFlag = False,selfAvoidFlag = True,
-                 r0 = 1.0):
+    def __init__(self,name,bond,kon,koff,rmin,rmax,nameA,nameB,selfAvoidFlag,
+                 metropolisFlag = True,forceFlag = False):
         self.name = name
         self.bond = bond
         self.kon, self.koff = float(kon), float(koff)
         self.rmin, self.rmax = float(rmin), float(rmax)
         self.names = []
-        if nameA is not None and nameB is not None:
-            self[nameA,nameB]
+        self[nameA,nameB]
+        self.selfAvoidFlag = bool(selfAvoidFlag)
         self.metropolisFlag = metropolisFlag
         self.forceFlag = forceFlag
         self.temperatureFlag = False
-        self.selfAvoidFlag = selfAvoidFlag
-        self.r0 = r0
+        self.r0 = self.get_r0()
+
+    def get_r0(self):
+        """Determine equilibrium/target distance r0 from the HOOMD bond object.
+
+        Extracts 'r0' directly for Harmonic / FENE bonds, or the average of
+        l_c1 and l_c0 for Tether bonds. Raises ValueError if r0 cannot be resolved.
+        """
+        params = None
+        bond_name = self.name
+        if hasattr(self, '_simulation') and self._simulation is not None and isinstance(bond_name, int):
+            bond_name = self._simulation.state.bond_types[bond_name]
+
+        if hasattr(self.bond, 'params'):
+            try:
+                params = self.bond.params[bond_name]
+            except (KeyError, IndexError, TypeError):
+                if isinstance(bond_name, int) and hasattr(self.bond.params, 'keys'):
+                    keys = list(self.bond.params.keys())
+                    if 0 <= bond_name < len(keys):
+                        params = self.bond.params[keys[bond_name]]
+                elif hasattr(self.bond.params, 'keys') and len(self.bond.params.keys()) == 1:
+                    params = self.bond.params[list(self.bond.params.keys())[0]]
+
+        if params is None and hasattr(self.bond, '_cpp_obj') and hasattr(self.bond._cpp_obj, 'getParams'):
+            try:
+                cpp_params = self.bond._cpp_obj.getParams(bond_name)
+                if hasattr(cpp_params, 'asDict'):
+                    params = cpp_params.asDict()
+                elif hasattr(cpp_params, 'r_0'):
+                    return float(cpp_params.r_0)
+                elif hasattr(cpp_params, 'l_c0') and hasattr(cpp_params, 'l_c1'):
+                    return 0.5 * float(cpp_params.l_c1 + cpp_params.l_c0)
+            except Exception:
+                params = None
+
+        if params is not None:
+            if 'r0' in params:
+                return float(params['r0'])
+            if 'l_c0' in params and 'l_c1' in params:
+                return 0.5 * float(params['l_c1'] + params['l_c0'])
+
+        raise ValueError(
+            f"Cannot determine r0 for bond type '{bond_name}' from bond object {self.bond}. "
+            "Bond parameters must specify 'r0' (e.g. Harmonic, FENEWCA) or 'l_c0' and 'l_c1' (Tether)."
+        )
 
     def add_particles(self, A, B):
         A = str(A) if isinstance(A,int) else A
@@ -115,7 +159,7 @@ class DyBond(metaclass = Loggable):
 
 class DyBondUpdater(operation.Updater):
     def __init__(self, trigger: hoomd.trigger.Trigger, nlist, thermo, nearestNeighbor=True,
-                 allPairs=True):
+                 allPairs=True, use_set_temperature=False):
         '''
         Creates an instance of the dybond updater.
 
@@ -130,6 +174,14 @@ class DyBondUpdater(operation.Updater):
             proposes one partner, chosen by nearestNeighbor (nearest the rest length
             if True, else the first found).
         NOTE: Not tested for running using multiple GPU's using MPI
+
+        use_set_temperature (bool): False (default) evaluates the temperature switch and the
+            Metropolis factor at the instantaneous translational kinetic temperature from
+            thermo. True uses the kT of the integrator's single Langevin or Brownian method,
+            looked up at every sweep (a Python call per sweep), so assigning method.kT or
+            replacing the method or the integrator takes effect at the next sweep; leaving no
+            such method, or a dt different from the one at attach, raises ValueError at the
+            next sweep.
         '''
         # initialize base class
         if isinstance(trigger, hoomd.trigger.Periodic):
@@ -146,7 +198,62 @@ class DyBondUpdater(operation.Updater):
         self.thermo = thermo
         self.nearestNeighbor = nearestNeighbor
         self.allPairs = allPairs
+        self._use_set_temperature = bool(use_set_temperature)
         self.specs = {}
+
+    @property
+    def use_set_temperature(self):
+        """True: rates follow the thermostat's set kT; False: the kinetic temperature."""
+        return self._use_set_temperature
+
+    @use_set_temperature.setter
+    def use_set_temperature(self, value):
+        value = bool(value)
+        if hasattr(self, '_cpp_obj') and self._cpp_obj is not None:
+            self._apply_temperature_source(value)   # raises before anything changes
+        self._use_set_temperature = value
+
+    def _apply_temperature_source(self, use_set_temperature):
+        """Give C++ a per-sweep temperature callback (set kT) or none (kinetic temperature).
+
+        use_set_temperature (bool): the source to apply. With True the active integrator must
+        hold exactly one Langevin or Brownian method now and at every later sweep.
+        """
+        if not use_set_temperature:
+            self._cpp_obj.setTemperatureCallback(None)
+            return
+        self._set_temperature(self._simulation.timestep)   # raises before anything changes
+        ref = weakref.ref(self)
+
+        def set_temperature(timestep):
+            """kT for C++ at this sweep; weak reference avoids a C++/Python cycle."""
+            updater = ref()
+            if updater is None:
+                raise RuntimeError("use_set_temperature: the DyBond updater no longer exists")
+            return updater._set_temperature(timestep)
+
+        self._cpp_obj.setTemperatureCallback(set_temperature)
+
+    def _set_temperature(self, timestep):
+        """Return the kT of the active integrator's single Langevin/Brownian method.
+
+        timestep (int): timestep at which the method's kT Variant is evaluated.
+        Looks up sim.operations.integrator and its methods at each call, so replacing either,
+        or assigning method.kT, is followed; any other number of such methods, or a dt other
+        than the one the bond rates were built with at attach, is an error.
+        """
+        integrator = self._simulation.operations.integrator
+        if integrator is not None and integrator.dt != self._attached_dt:
+            raise ValueError("use_set_temperature: integrator dt changed from "
+                             f"{self._attached_dt} at attach to {integrator.dt}; DyBond rates "
+                             "use the dt at attach, so re-attach the updater after a dt change")
+        methods = [] if integrator is None else integrator.methods
+        thermostats = [m for m in methods
+                       if isinstance(m, (hoomd.md.methods.Langevin, hoomd.md.methods.Brownian))]
+        if len(thermostats) != 1:
+            raise ValueError("use_set_temperature needs exactly one Langevin or Brownian "
+                             f"method in the integrator, found {len(thermostats)}")
+        return float(thermostats[0].kT(timestep))
 
     @property
     def dybonds(self):
@@ -156,16 +263,11 @@ class DyBondUpdater(operation.Updater):
         if not isinstance(key, tuple) or len(key) != 2:
             raise KeyError("Key must be a tuple of two particle types, e.g. ('A', 'B')")
         if isinstance(value, dict):
-            bond = value.get('bond')
-            kon = float(value.get('kon', 1000.0))
-            koff = value.get('koff', 0.0)
-            rmin = float(value.get('rmin', 0.8))
-            rmax = float(value.get('rmax', 1.2))
-            r0 = value.get('r0', 1.0)
-            metropolisFlag = value.get('metropolisFlag', True)
-            forceFlag = 'force_a' in value
-            selfAvoidFlag = value.get('selfAvoidFlag', True)
-            bond_name = value.get('bond_typename')
+            required = ['bond', 'kon', 'koff', 'rmin', 'rmax']
+            missing = [k for k in required if k not in value]
+            if 'selfAvoidFlag' not in value and 'selfAvoidingFlag' not in value:
+                missing.append('selfAvoidFlag')
+            bond_name = value.get('bond_typename', value.get('name'))
             if bond_name is None:
                 bond_typeid = value.get('bond_typeid')
                 if bond_typeid is not None:
@@ -174,12 +276,22 @@ class DyBondUpdater(operation.Updater):
                     else:
                         bond_name = int(bond_typeid)
             if bond_name is None:
-                bond_name = f"{key[0]}-{key[1]}"
+                missing.append('bond_typename')
+            if missing:
+                raise KeyError(f"Missing required parameter(s) for dynamic bond: {', '.join(missing)}")
+            bond = value['bond']
+            kon = float(value['kon'])
+            koff = float(value['koff'])
+            rmin = float(value['rmin'])
+            rmax = float(value['rmax'])
+            metropolisFlag = value.get('metropolisFlag', True)
+            forceFlag = 'force_a' in value
+            selfAvoidFlag = bool(value['selfAvoidFlag'] if 'selfAvoidFlag' in value else value['selfAvoidingFlag'])
             spec = DyBond(
                 name=bond_name, bond=bond, kon=kon, koff=koff,
                 rmin=rmin, rmax=rmax, nameA=key[0], nameB=key[1],
-                metropolisFlag=metropolisFlag, forceFlag=forceFlag,
-                selfAvoidFlag=selfAvoidFlag, r0=r0
+                selfAvoidFlag=selfAvoidFlag,
+                metropolisFlag=metropolisFlag, forceFlag=forceFlag
             )
             if 'force_a' in value:
                 spec.setForceParams(value['force_a'])
@@ -270,10 +382,18 @@ class DyBondUpdater(operation.Updater):
                                                 self.trigger,
                                                 self.nlist._cpp_obj, 
                                                 self.thermo._cpp_obj);
+        self._attached_dt = self._simulation.operations.integrator.dt
         for bond in self.dybonds:
-            bond._set_time(period = self.period,dt = self._simulation.operations.integrator.dt,nearestNeighbor=self.nearestNeighbor,allPairs=self.allPairs)
+            bond._set_time(period = self.period,dt = self._attached_dt,nearestNeighbor=self.nearestNeighbor,allPairs=self.allPairs)
             bond._attach(self._simulation)
             self._cpp_obj.addDyBond(bond._cpp_obj)
             for (typeA, typeB) in bond.names:
-                self.nlist.r_cut[typeA, typeB] = bond.rmax
+                try:
+                    current_rcut = self.nlist.r_cut.get((typeA, typeB), 0.0)
+                    if current_rcut is None or current_rcut is False:
+                        current_rcut = 0.0
+                except Exception:
+                    current_rcut = 0.0
+                self.nlist.r_cut[typeA, typeB] = max(float(current_rcut), float(bond.rmax))
+        self._apply_temperature_source(self._use_set_temperature)
         self._cpp_obj.configure()

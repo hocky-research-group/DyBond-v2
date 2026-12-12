@@ -11,7 +11,8 @@ Dynamic Bonding plugin for **HOOMD-blue v7**. This repository contains updates t
 ### Key Features
 - **Dynamic Bond Formation & Cleavage**: Define bond-forming and bond-breaking rates ($k_{\text{on}}$, $k_{\text{off}}$) and range limitations ($r_{\text{min}}$, $r_{\text{max}}$).
 - **Per-Pair Trials**: with `DyBondUpdater(..., allPairs=True)` (the default), every candidate pair inside $[r_{\text{min}}, r_{\text{max}}]$, bonded or free, is a two-state system visited once per sweep, in the order of a priority drawn from the pair's own random stream: a bonded pair breaks with probability $P_{\text{off}}$, freeing its sites for the pairs that follow, and a free pair whose sites are both free forms with probability $P_{\text{on}}$. A site with $m$ candidate partners therefore binds at $m$ times the single-pair rate, as the per-pair two-state model requires, and with reactions visited in a random order the sweep is reversible with respect to the per-pair equilibrium constants at any time step for which every per-sweep probability $k\,\Delta t\,n$ (period $n$) is at most one; attaching an updater whose rates exceed that raises `ValueError`. Force-dependent unbinding multiplies $P_{\text{off}}$ by a force factor and is not covered by this guarantee. The CPU and GPU paths form and break the same bonds. Every reaction that binds a given particle type belongs in one `DyBondUpdater`: attaching a second updater that shares a reactive type raises `ValueError`, since each updater tracks site occupancy only for its own bonds. With `allPairs=False` each free site proposes a single partner, chosen by `nearestNeighbor`. A bond can break only while its length lies inside the window in which it could have formed.
-- **Self-Avoidance**: `selfAvoidFlag` (default `True`) excludes candidate partners belonging to the same molecule, where molecules are traced from the *static* bond topology when the updater is configured. Set it to `False` to permit intramolecular bonding, which is how loop defects form in a network of multi-arm building blocks. The flag is honored identically by the CPU and GPU candidate searches.
+- **Self-Avoidance**: `selfAvoidFlag` (required boolean parameter) specifies whether to exclude candidate partners belonging to the same molecule, where molecules are traced from the *static* bond topology when the updater is configured. Set it to `False` to permit intramolecular bonding, which is how loop defects form in a network of multi-arm building blocks, or `True` to enforce intermolecular-only bonding. The flag is honored identically by the CPU and GPU candidate searches.
+- **Temperature Source**: `DyBondUpdater(..., use_set_temperature=False)`. By default the temperature switch and the Metropolis factor use the instantaneous translational kinetic temperature from the `thermo` compute. With `use_set_temperature=True` they use the `kT` of the integrator's single Langevin or Brownian method, looked up at every sweep (one Python call per sweep), so assigning `method.kT` (a new value or Variant), replacing the method, or replacing `sim.operations.integrator` takes effect at the next sweep; leaving no such method raises `ValueError`, as does an integrator `dt` different from the one at attach (the rate probabilities are built with the attach-time `dt`).
 - **HOOMD-blue 7 Compatibility**: Full compatibility with the `hoomd.Simulation` workflow, triggers, and operations API.
 - **GPU Acceleration**: Native GPU-accelerated bonding checks and event compaction built using CUDA/HIP.
 
@@ -85,9 +86,11 @@ dybond_pot = DyBond(
     kon=100.0, 
     koff=2.06e-7, 
     rmin=0.8, 
-    rmax=1.2
+    rmax=1.2,
+    nameA="patch_A",
+    nameB="patch_B",
+    selfAvoidFlag=True
 )
-dybond_pot[('patch_A', 'patch_B')]  # Define particle type pairs for bonding
 
 # 5. Add DyBondUpdater to simulation
 # The updater checks for bond formation and cleavage at regular periods
@@ -118,3 +121,21 @@ DyBond/
 ├── LICENSE               # MIT License
 └── README.md             # This file
 ```
+
+---
+
+## Modifications
+
+- derivative-contributor: G. Hocky (with Claude), 2026-10-15, developed as `feature/set-temperature` from 09aef76 and carried onto main af24ffc —
+  added an opt-in temperature source for the rate switch and Metropolis factor.
+  `DyBondUpdater` (C++) gained `setTemperatureCallback(callable)`; when set, each sweep calls
+  it with the timestep (GIL acquired) and passes the bonding code a
+  one-element properties array whose kinetic-energy entry is `kT * translational_dof / 2`, so
+  the unchanged CPU functions and GPU kernels (which compute `2 properties[0] / dof`) see the set
+  temperature. Python `DyBondUpdater` gained `use_set_temperature` (default `False`; settable
+  after attach, validated before it changes anything); its callback (held through a weak
+  reference) evaluates the kT of the active `sim.operations.integrator`'s single
+  Langevin/Brownian method, raising `ValueError` for any other count or when the integrator
+  `dt` differs from the attach-time `dt` used in the rate probabilities. Tests in `tests/test_set_temperature.py`. Motivation: the kinetic
+  temperature of a few-thousand-particle system fluctuates by ~1 % (sqrt(2/(3N))), which a steep
+  switch turns into large rate fluctuations shared by every bond.
