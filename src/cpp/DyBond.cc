@@ -545,9 +545,9 @@ template<class bond_type> void DyBondGPU<bond_type>::setGPUStruct()
     m_dybond_params.koff_melt = m_koff_melt;
 
     m_dybond_params.bond_params = m_bond_params;
-    m_dybond_params.numDyBondParticles = m_dybondParticleTags.size();
+    m_dybond_params.numDyBondParticles = static_cast<idx>(m_dybondParticleTags.size());
 
-    idx numPairs = m_particleType_pairs.size();
+    idx numPairs = static_cast<idx>(m_particleType_pairs.size());
     m_dybond_params.numTypePairs = numPairs;
     idx typeAs[numPairs];
     idx typeBs[numPairs];
@@ -593,7 +593,7 @@ void DyBondGPU<bond_type>::findBondsToBreak(set<idx>& toRemoveTag,
                                             const uint64_t& timestep)
     {
     setGPUStruct();
-    idx numBonds = m_bondTags.size();
+    idx numBonds = static_cast<idx>(m_bondTags.size());
     if (m_bondsToBreak.getNumElements() < numBonds)
         {
         GPUArray<int4> new_bondsToBreak(numBonds, m_exec_conf);
@@ -786,7 +786,7 @@ void DyBondGPU<bond_type>::findBondsToMake(std::vector<std::pair<idx, idx>>& toA
         idx made = 0;
         while (true)
             {
-            gpu_dybond_pair_trials<bond_type>(m_dybondParticleTags.size(), d_particlePositions.data,
+            gpu_dybond_pair_trials<bond_type>(static_cast<unsigned int>(m_dybondParticleTags.size()), d_particlePositions.data,
                                               d_particleIndices.data, d_particleTags.data,
                                               d_numNeighbors.data, d_neighbors.data,
                                               d_neighborOffset.data, d_bondRanks.data, d_molTags.data,
@@ -794,7 +794,7 @@ void DyBondGPU<bond_type>::findBondsToMake(std::vector<std::pair<idx, idx>>& toA
                                               d_properties.data, translational_dof, timestep,
                                               d_releasePriority.data, d_releasePartner.data,
                                               d_cand_partner.data, 256, m_stream);
-            gpu_dybond_mutual_match(m_dybondParticleTags.size(), d_dybondParticleTags.data,
+            gpu_dybond_mutual_match(static_cast<unsigned int>(m_dybondParticleTags.size()), d_dybondParticleTags.data,
                                     d_cand_partner.data, d_bondRanks.data, d_bondsToMake.data,
                                     d_numBondsToMake.data, 256, m_stream);
             idx count = 0;
@@ -813,13 +813,13 @@ void DyBondGPU<bond_type>::findBondsToMake(std::vector<std::pair<idx, idx>>& toA
     else
         {
         // 1. Candidate search
-        gpu_dybond_candidates<bond_type>(N, m_dybondParticleTags.size(), d_particlePositions.data, d_particleIndices.data, d_particleTags.data,
+        gpu_dybond_candidates<bond_type>(N, static_cast<unsigned int>(m_dybondParticleTags.size()), d_particlePositions.data, d_particleIndices.data, d_particleTags.data,
                                          d_numNeighbors.data, d_neighbors.data, d_neighborOffset.data,
                                          d_bondRanks.data, d_molTags.data, d_dybondParticleTags.data, d_dybond_params, box,
                                          d_cand_partner.data, d_cand_dist.data, 256, m_stream);
 
         // 2. Lock-free mutual exclusion matching
-        gpu_dybond_bind_match(m_dybondParticleTags.size(), d_dybondParticleTags.data, d_cand_partner.data,
+        gpu_dybond_bind_match(static_cast<unsigned int>(m_dybondParticleTags.size()), d_dybondParticleTags.data, d_cand_partner.data,
                               d_bondRanks.data, d_prop_from.data, d_prop_to.data, d_n_prop.data, 256, m_stream);
 
         // Copy n_prop back to host to see if we need to call accept kernel
@@ -831,7 +831,7 @@ void DyBondGPU<bond_type>::findBondsToMake(std::vector<std::pair<idx, idx>>& toA
             {
             if (n_prop > N) n_prop = N;
             // 3. Probability & kinetics evaluation (accept/reject)
-            gpu_dybond_bind_accept<bond_type>(n_prop, m_dybondParticleTags.size(), d_prop_from.data, d_prop_to.data, d_cand_dist.data,
+            gpu_dybond_bind_accept<bond_type>(n_prop, static_cast<unsigned int>(m_dybondParticleTags.size()), d_prop_from.data, d_prop_to.data, d_cand_dist.data,
                                               d_bondRanks.data, d_properties.data, translational_dof,
                                               d_dybond_params, timestep, d_bondsToMake.data, d_numBondsToMake.data,
                                               256, m_stream);
