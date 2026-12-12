@@ -797,9 +797,13 @@ def _frozen_pair_updater(rates, static_bonds=None, extra=None):
 
 @pytest.mark.parametrize("name,value", [("kon", -1.0), ("koff", -1.0),
                                         ("kon", float("nan")), ("koff", float("nan")),
-                                        ("kon_melt", -1.0), ("koff_melt", float("nan"))])
+                                        ("kon_melt", -1.0), ("koff_melt", float("nan")),
+                                        ("Tmelt", float("nan")), ("alpha", float("nan"))])
 def test_negative_or_non_finite_rate_is_refused(name, value):
     """Rates are probabilities per unit time: negative or NaN values have no meaning.
+
+    Tmelt and alpha set the switch between the two rate sets; a NaN there makes
+    every interpolated rate NaN.
 
     A negative k_on never fires while k_off still breaks bonds, and a NaN compares
     false against every bound, so neither may pass the per-sweep check.
@@ -824,17 +828,36 @@ def test_rate_cap_is_rechecked_when_dt_changes():
         sim.run(1)
 
 
-def test_initial_dynamic_bonds_sharing_a_site_are_refused():
+@pytest.mark.parametrize("retry", ["same_updater", "new_updater"])
+def test_initial_dynamic_bonds_sharing_a_site_are_refused(retry):
     """Each reactive site carries at most one dynamic bond; a state with two is outside it.
 
     Site occupancy is a flag per particle, so after one of the two bonds broke the
     site would read as free while still bonded, and could take a third partner.
+    The refusal must leave nothing attached or claimed: after the state is fixed,
+    the same updater, or a new one on the same types, attaches and runs.
     """
-    sim, _ = _frozen_pair_updater(dict(kon=10.0, koff=10.0),
-                                  static_bonds=[(0, (0, 1)), (0, (0, 2))],
-                                  extra=[[-1.0, 0.0, 0.0]])
-    with pytest.raises(RuntimeError, match=r"particle 0 .*2 dynamic bonds"):
+    sim, updater = _frozen_pair_updater(dict(kon=10.0, koff=0.0),
+                                        static_bonds=[(0, (0, 1)), (0, (0, 2))],
+                                        extra=[[-1.0, 0.0, 0.0]])
+    with pytest.raises(ValueError, match=r"particle 0 .*2 dynamic bonds"):
         sim.run(1)
+    snap = sim.state.get_snapshot()
+    snap.bonds.N = 1
+    snap.bonds.typeid[:] = [0]
+    snap.bonds.group[:] = [[0, 1]]
+    sim.state.set_snapshot(snap)
+    if retry == "new_updater":
+        sim.operations.updaters.remove(updater)
+        harm = next(f for f in sim.operations.integrator.forces
+                    if isinstance(f, hoomd.md.bond.Harmonic))
+        fresh = GPU_DyBondUpdater(hoomd.trigger.Periodic(1), updater.nlist, updater.thermo)
+        fresh["A", "B"] = dict(bond=harm, bond_typename="A-B", rmin=0.5, rmax=1.3,
+                               selfAvoidFlag=False, metropolisFlag=False,
+                               kon=10.0, koff=0.0)
+        sim.operations.updaters.append(fresh)
+    sim.run(2)
+    assert sim.state.get_snapshot().bonds.N == 1
 
 
 def test_one_initial_dynamic_bond_per_site_is_accepted():

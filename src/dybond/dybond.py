@@ -7,6 +7,7 @@ from hoomd import operation
 from hoomd.md import _md
 from hoomd.logging import log, Loggable, modify_namespace;
 import math
+import numpy as np
 import weakref
 
 __all__ = ['DyBond', 'DyBondUpdater']
@@ -368,6 +369,35 @@ class DyBondUpdater(operation.Updater):
                     "put every reaction on these types in one DyBondUpdater")
         claims[id(self)] = mine
 
+    def _check_initial_dynamic_bonds(self):
+        '''
+        Checks that no particle starts with more than one dynamic bond.
+
+        Site occupancy is a flag per particle, so a site holding two dynamic
+        bonds would read as free once either broke. Runs before anything is
+        claimed or built, so a refused state leaves the updater unattached.
+
+        Raises:
+            ValueError: a particle carries two or more bonds whose type is one
+                of this updater's dynamic bond types.
+        '''
+        snap = self._simulation.state.get_snapshot()
+        if snap.communicator.rank != 0 or snap.bonds.N == 0:
+            return
+        names = {bond.name if isinstance(bond.name, str)
+                 else self._simulation.state.bond_types[int(bond.name)]
+                 for bond in self.dybonds}
+        ids = [i for i, t in enumerate(snap.bonds.types) if t in names]
+        dynamic = np.isin(snap.bonds.typeid, ids)
+        counts = np.bincount(np.asarray(snap.bonds.group)[dynamic].ravel(),
+                             minlength=snap.particles.N)
+        over = np.flatnonzero(counts > 1)
+        if over.size:
+            tag = int(over[0])
+            raise ValueError(
+                f"DyBond: particle {tag} carries {counts[tag]} dynamic bonds in the "
+                "initial state; each reactive site takes at most one")
+
     def _check_sweep_probabilities(self, dt):
         '''
         Checks that every rate gives a per-sweep probability of at most one.
@@ -388,6 +418,12 @@ class DyBondUpdater(operation.Updater):
             names = ['kon', 'koff']
             if bond.temperatureFlag:
                 names += ['kon_melt', 'koff_melt']
+            if bond.temperatureFlag:
+                for name in ('Tmelt', 'alpha'):
+                    value = getattr(bond, name)
+                    if not math.isfinite(value):
+                        raise ValueError(
+                            f"DyBond '{bond.name}': {name} = {value} is not finite")
             for name in names:
                 rate = getattr(bond, name)
                 if not math.isfinite(rate) or rate < 0:
@@ -416,6 +452,7 @@ class DyBondUpdater(operation.Updater):
             if self._use_set_temperature:
                 self._set_temperature(self._simulation.timestep)
             self._check_sweep_probabilities(dt)
+            self._check_initial_dynamic_bonds()
             self._claim_reactive_types()
         except ValueError as err:
             raise _AttachError(str(err)) from err
