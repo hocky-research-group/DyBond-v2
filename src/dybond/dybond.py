@@ -177,7 +177,7 @@ class DyBond(metaclass = Loggable):
 
 class DyBondUpdater(operation.Updater):
     def __init__(self, trigger: hoomd.trigger.Trigger, nlist, thermo, nearestNeighbor=True,
-                 allPairs=True, use_set_temperature=False):
+                 allPairs=True, use_set_temperature=True):
         '''
         Creates an instance of the dybond updater.
 
@@ -198,12 +198,15 @@ class DyBondUpdater(operation.Updater):
         dt of the active integrator, looked up at every sweep (a Python call per sweep), so
         assigning integrator.dt or replacing the integrator takes effect at the next sweep.
 
-        use_set_temperature (bool): False (default) evaluates the temperature switch and the
-            Metropolis factor at the instantaneous translational kinetic temperature from
-            thermo. True uses the kT of the integrator's single Langevin or Brownian method,
-            looked up at every sweep (a Python call per sweep), so assigning method.kT or
-            replacing the method or the integrator takes effect at the next sweep; leaving no
-            such method raises ValueError at the next sweep.
+        use_set_temperature (bool): True (default) evaluates the temperature switch and the
+            Metropolis factor at the kT of the integrator's single Langevin or Brownian
+            method, looked up at every sweep (a Python call per sweep), so assigning method.kT
+            or replacing the method or the integrator takes effect at the next sweep. The
+            integrator must hold exactly one such method, whose filter covers every reactive
+            particle; otherwise attaching, or the next sweep, raises ValueError. False uses
+            the instantaneous translational kinetic temperature from thermo, which follows
+            the velocities, so the bonds do not sample a fixed temperature; it is the choice
+            for integrators without a Langevin or Brownian method (e.g. NVE).
         '''
         # initialize base class
         if isinstance(trigger, hoomd.trigger.Periodic):
@@ -269,7 +272,8 @@ class DyBondUpdater(operation.Updater):
                        if isinstance(m, (hoomd.md.methods.Langevin, hoomd.md.methods.Brownian))]
         if len(thermostats) != 1:
             raise ValueError("use_set_temperature needs exactly one Langevin or Brownian "
-                             f"method in the integrator, found {len(thermostats)}")
+                             f"method in the integrator, found {len(thermostats)}; pass "
+                             "use_set_temperature=False to use the kinetic temperature")
         self._check_thermostat_covers_reactive_particles(thermostats[0])
         return float(thermostats[0].kT(timestep))
 

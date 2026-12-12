@@ -1045,6 +1045,7 @@ def test_same_endpoint_bond_types_unbind_by_exact_bond_type():
     sim.operations.computes.append(thermo)
 
     bonder = DyBond(hoomd.trigger.Periodic(1), cell, thermo)
+    bonder._updater.use_set_temperature = False   # no thermostat: kinetic temperature
     common = dict(nondybonds=0, r0=1.0, rmin=0.8, rmax=1.3, kspring=200.0,
                   flag_temperature=0, flag_force=0, flag_metropolis=0,
                   Tmelt=1.6, alpha=200.0, kon_init=0.0, kon_melt=0.0,
@@ -1527,11 +1528,7 @@ def test_metropolis_uses_attached_bond_potential(device_id, device, potential):
         pos, [0] * len(pos), ["R"], ["R-R"], box_L, kT=kT, seed=11,
         frozen=True, device=device, bond_force=force)
 
-    # The plugin uses the instantaneous kinetic temperature, so read it rather
-    # than assuming it equals the requested kT.
-    sim.run(0)
-    temp = (2.0 * thermo.translational_kinetic_energy
-            / thermo.translational_degrees_of_freedom)
+    temp = kT     # rates follow the thermostat's kT (use_set_temperature defaults to True)
 
     kon = 300.0
     koff = kon * np.exp(-u_bond / temp)     # -> ideal bound fraction of 1/2

@@ -1,9 +1,9 @@
 """DyBond rates driven by the thermostat's set temperature instead of the kinetic temperature.
 
-``DyBondUpdater(use_set_temperature=True)`` evaluates the temperature switch and the
-Metropolis factor at the kT of the integrator's Langevin (or Brownian) method, read at every
-sweep, so a later ``method.kT = ...`` takes effect on the next sweep. The default
-(``False``) keeps the instantaneous translational kinetic temperature.
+``DyBondUpdater`` (``use_set_temperature=True``, the default) evaluates the temperature
+switch and the Metropolis factor at the kT of the integrator's Langevin (or Brownian) method,
+read at every sweep, so a later ``method.kT = ...`` takes effect on the next sweep.
+``use_set_temperature=False`` uses the instantaneous translational kinetic temperature.
 
 The tests hold two particles at the bond rest length with a kinetic temperature far above
 Tmelt (huge mass: the thermostat cannot cool them within the test) and a set temperature far
@@ -122,10 +122,25 @@ def _num_bonds(sim):
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_default_follows_kinetic_temperature(device):
-    """Flag off (default): the hot kinetic temperature blocks binding despite a cold thermostat."""
+def test_default_follows_thermostat(device):
+    """Default: the cold set temperature allows binding although the particles are hot.
+
+    The set kT is the temperature of the ensemble the thermostat samples, so the default
+    keeps K(T) exp(-u/kT) fixed; the kinetic temperature fluctuates with the velocities.
+    """
     sim, _, nlist, thermo, harm = _hot_pair_sim(device, set_kT=T_COLD)
-    sim.operations.updaters.append(_updater(nlist, thermo, harm))
+    upd = _updater(nlist, thermo, harm)
+    sim.operations.updaters.append(upd)
+    sim.run(3)
+    assert upd.use_set_temperature is True
+    assert _num_bonds(sim) == 1
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_flag_off_follows_kinetic_temperature(device):
+    """Flag off: the hot kinetic temperature blocks binding despite a cold thermostat."""
+    sim, _, nlist, thermo, harm = _hot_pair_sim(device, set_kT=T_COLD)
+    sim.operations.updaters.append(_updater(nlist, thermo, harm, use_set_temperature=False))
     sim.run(3)
     assert _num_bonds(sim) == 0
 
@@ -146,7 +161,7 @@ def test_set_temperature_flag_follows_thermostat(device, method):
 def test_flag_assigned_before_attach_follows_thermostat(device):
     """Flag assigned on a built but unattached updater is applied when the simulation attaches."""
     sim, _, nlist, thermo, harm = _hot_pair_sim(device, set_kT=T_COLD)
-    upd = _updater(nlist, thermo, harm)
+    upd = _updater(nlist, thermo, harm, use_set_temperature=False)
     sim.operations.updaters.append(upd)
     upd.use_set_temperature = True
     sim.run(3)
@@ -221,7 +236,7 @@ def test_removed_thermostat_method_fails_at_next_sweep(device):
 def test_rejected_flag_assignment_leaves_the_previous_source():
     """Setting the flag after attach without a single thermostat raises and changes nothing."""
     sim, _, nlist, thermo, harm = _hot_pair_sim(hoomd.device.CPU, set_kT=T_COLD, n_methods=2)
-    upd = _updater(nlist, thermo, harm)
+    upd = _updater(nlist, thermo, harm, use_set_temperature=False)
     sim.operations.updaters.append(upd)
     sim.run(2)
     with pytest.raises(ValueError, match="use_set_temperature"):
