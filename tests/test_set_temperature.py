@@ -328,3 +328,71 @@ def test_failed_attach_can_be_fixed_and_rerun(device, missing):
         sim.operations.integrator = integ
     sim.run(3)
     assert _num_bonds(sim) == 1
+
+
+def test_thermostat_that_misses_a_reactive_particle_is_refused():
+    """The set kT is the temperature of the particles the thermostat integrates.
+
+    A reactive particle outside the thermostat's filter is not held at that kT, so
+    using it in the Metropolis factor and the rate switch would describe the wrong
+    ensemble. Attaching must fail and name the particle.
+    """
+    sim, _, nlist, thermo, harm = _hot_pair_sim(hoomd.device.CPU, set_kT=T_COLD,
+                                                n_methods=0)
+    sim.operations.integrator.methods.append(
+        hoomd.md.methods.Langevin(filter=hoomd.filter.Tags([0]), kT=T_COLD))
+    sim.operations.integrator.methods.append(
+        hoomd.md.methods.ConstantVolume(filter=hoomd.filter.Tags([1])))
+    sim.operations.updaters.append(_updater(nlist, thermo, harm, use_set_temperature=True))
+    with pytest.raises(ValueError, match=r"filter.*particle 1"):
+        sim.run(1)
+
+
+def _rigid_patch_sim(device):
+    """A rigid body (centre R, reactive constituent P) beside a free P, under one Langevin.
+
+    The Langevin filter takes rigid centres and free particles, as a rigid simulation
+    must; the constituent P is integrated through its centre.
+    device (callable): hoomd device factory.
+    Returns (sim, nlist, thermo, harmonic bond).
+    """
+    snap = hoomd.Snapshot()
+    snap.particles.N = 2
+    snap.particles.types = ["R", "P"]
+    snap.particles.typeid[:] = [0, 1]
+    snap.particles.position[:] = [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]
+    snap.particles.mass[:] = MASS
+    snap.particles.moment_inertia[:] = [[MASS, MASS, MASS], [0.0, 0.0, 0.0]]
+    snap.configuration.box = [20.0, 20.0, 20.0, 0, 0, 0]
+    snap.bonds.types = ["P-P"]
+    sim = hoomd.Simulation(device=device(), seed=13)
+    sim.create_state_from_snapshot(snap)
+    sim.operations.tuners.clear()
+    rigid = hoomd.md.constrain.Rigid()
+    rigid.body["R"] = dict(constituent_types=["P"], positions=[[1.0, 0.0, 0.0]],
+                           orientations=[(1.0, 0.0, 0.0, 0.0)])
+    rigid.create_bodies(sim.state)
+    integ = hoomd.md.Integrator(dt=DT, integrate_rotational_dof=True, rigid=rigid)
+    nlist = hoomd.md.nlist.Cell(buffer=0.4, exclusions=["body"])
+    wca = hoomd.md.pair.LJ(nlist=nlist, mode="shift")
+    for pair in [("R", "R"), ("R", "P"), ("P", "P")]:
+        wca.params[pair] = dict(epsilon=0.0, sigma=1.0)
+        wca.r_cut[pair] = 2.0 ** (1.0 / 6.0)
+    integ.forces.append(wca)
+    harm = hoomd.md.bond.Harmonic()
+    harm.params["P-P"] = dict(k=200.0, r0=1.0)
+    integ.forces.append(harm)
+    integ.methods.append(hoomd.md.methods.Langevin(
+        filter=hoomd.filter.Rigid(("center", "free")), kT=T_COLD))
+    sim.operations.integrator = integ
+    thermo = hoomd.md.compute.ThermodynamicQuantities(filter=hoomd.filter.All())
+    sim.operations.computes.append(thermo)
+    return sim, nlist, thermo, harm
+
+
+def test_thermostat_covers_rigid_constituents_through_their_centre():
+    """A reactive constituent of a rigid body is thermostatted with its centre, so it counts."""
+    sim, nlist, thermo, harm = _rigid_patch_sim(hoomd.device.CPU)
+    sim.operations.updaters.append(_updater(nlist, thermo, harm, use_set_temperature=True))
+    sim.run(2)
+    assert sim.timestep == 2

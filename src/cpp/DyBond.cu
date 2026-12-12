@@ -926,8 +926,10 @@ __global__ void gpu_dybond_pair_trials_kernel(unsigned int num_dybond_particles,
         if (uniform(rng) >= P)
             continue;
         Scalar priority = uniform(rng);
-        if (d_release_partner[tagA] == j_tag || priority <= d_release_priority[tagA]
-            || priority <= d_release_priority[j_tag])
+        if (!pair_follows_release(priority, lo, hi, d_release_priority[tagA], tagA,
+                                  d_release_partner[tagA])
+            || !pair_follows_release(priority, lo, hi, d_release_priority[j_tag], j_tag,
+                                     d_release_partner[j_tag]))
             continue;
         if (priority < best_priority || (priority == best_priority && j_tag < best_tag))
             {

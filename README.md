@@ -28,19 +28,18 @@ Checked by DyBond (a violation raises `ValueError`):
 - with the temperature switch on, `Tmelt` and `alpha` are finite;
 - no particle starts with more than one dynamic bond;
 - no two updaters on one simulation bind the same particle type;
-- with `use_set_temperature=True`, the integrator holds exactly one Langevin or Brownian method.
+- with `use_set_temperature=True`, the integrator holds exactly one Langevin or Brownian method, and its filter includes every particle of a reactive type (a rigid constituent counts through its body's centre); checked at attach and whenever that method or its filter changes;
+- the neighbor list has no `1-3` or `1-4` exclusion, at attach and at every sweep. Candidates come from the neighbor list, and such an exclusion removes a candidate whenever a dynamic bond completes the excluded path, so the candidate pairs would depend on the bonds. Use `exclusions=[]`, or exclusions fixed by static topology such as `body`;
+- the active integrator holds exactly one force of each reaction's bond class, with the same parameters for the reaction's bond type as when DyBond attached, at attach and at every sweep. DyBond copies the parameters at attach, so a changed, removed or doubled force would make bonds form and break with a potential the dynamics does not sample. An equivalent force in a replacement integrator passes;
+- with Metropolis on, the bond potential cannot be negative: `k` (Harmonic), `k` and `epsilon` (FENEWCA) and `k_b` (Tether) are non-negative. A free pair forms with probability $k_{\text{on}}\,\Delta t\,n\,e^{-\beta u}$, which a negative $u$ can push above one.
 
 Not checked; the setup must ensure them:
 
-1. **The candidate pairs do not depend on the dynamic bonds.** Candidates come from the neighbor list, so its exclusions must not change when dynamic bonds form or break. Use `exclusions=[]`, or exclusions fixed by static topology such as `body`. Topology exclusions such as `1-3` or `1-4` remove a candidate whenever a dynamic bond completes the excluded path, which biases the bond distribution.
-2. **The effective formation probability stays at most one.** The check above uses the bare rate. With a bond potential that is non-negative inside $[r_{\text{min}}, r_{\text{max}}]$ (harmonic, FENE, tether) that is sufficient; a potential that is negative there can push $k_{\text{on}}\,\Delta t\,n\,e^{-\beta u}$ above one.
-3. **The bond potential is the one molecular dynamics uses.** The bond force given to DyBond must be in the active integrator's force list exactly once, with the parameters it had when the updater attached. Its parameters are copied at attach; changing them, or replacing the force or the integrator with one that omits it, makes bonds form and break with a potential the dynamics does not sample.
-4. **The thermostat is the one that integrates the reactive particles**, when `use_set_temperature=True`. Its `kT` is used for every reaction; its filter is not inspected.
-5. **Rates are positive.** A zero rate is accepted but makes the reaction irreversible: with $k_{\text{off}} = 0$, bonds never break and the state is absorbed in whatever matching forms first.
-6. **Topology and particle types do not change after attach.** Molecules (for self-avoidance) and the reactive particles are traced once, when the updater is configured.
-7. **Single rank.** MPI domain decomposition is untested.
+1. **Rates are positive.** A zero rate is accepted but makes the reaction irreversible: with $k_{\text{off}} = 0$, bonds never break and the state is absorbed in whatever matching forms first.
+2. **Topology and particle types do not change after attach.** Molecules (for self-avoidance) and the reactive particles are traced once, when the updater is configured.
+3. **Single rank.** MPI domain decomposition is untested.
 
-Two further caveats apply to the implementation. Priorities are drawn in the precision of `Scalar`; an exact tie between two pairs that share a site is resolved differently depending on which of them is bonded, which in a double-precision build has probability of order $2^{-53}$ per comparison. Bonds whose length lies outside the formation window can neither form nor break, so the bond state is irreducible only together with the dynamics that moves pairs back into the window. Force-dependent unbinding (`force_a`), `metropolisFlag=False`, the kinetic-temperature default, and `allPairs=False` do not sample this target.
+A sweep visits candidate pairs, bonded or free, in the order (priority, lower tag, higher tag); a site freed by a break takes only pairs that come after the broken pair in that same order, so exact ties in priority are settled identically for bonded and free pairs. Bonds whose length lies outside the formation window can neither form nor break, so the bond state is irreducible only together with the dynamics that moves pairs back into the window. Force-dependent unbinding (`force_a`), `metropolisFlag=False`, the kinetic-temperature default, and `allPairs=False` do not sample this target.
 
 ## Installation
 

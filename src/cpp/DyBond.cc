@@ -1,4 +1,5 @@
 #include "DyBond.h"
+#include "DyBondOrder.h"
 #include <hoomd/HOOMDMath.h>
 #include <hoomd/RandomNumbers.h>
 #include <algorithm>
@@ -257,9 +258,10 @@ void DyBond<bond_class>::findBondsToMake(std::vector<std::pair<idx, idx>>& toAdd
                     continue;
                     }
                 Scalar priority = uniform(rng);
-                if (h_releasePartner.data[tagA] == tagB
-                    || priority <= h_releasePriority.data[tagA]
-                    || priority <= h_releasePriority.data[tagB])
+                if (!pair_follows_release(priority, lo, hi, h_releasePriority.data[tagA], tagA,
+                                          h_releasePartner.data[tagA])
+                    || !pair_follows_release(priority, lo, hi, h_releasePriority.data[tagB],
+                                             tagB, h_releasePartner.data[tagB]))
                     {
                     continue;
                     }
@@ -458,6 +460,15 @@ namespace detail
     {
 void export_DyBond(pybind11::module& m)
     {
+    // The sweep-order test of a candidate pair against a site's release, for unit tests.
+    m.def("pair_follows_release",
+          [](Scalar priority,
+             idx lo,
+             idx hi,
+             Scalar release_priority,
+             idx site,
+             idx release_partner)
+          { return pair_follows_release(priority, lo, hi, release_priority, site, release_partner); });
     pybind11::class_<DyBondFENE, DyBondBase, std::shared_ptr<DyBondFENE>>(m, "DyBondFENE")
         .def(pybind11::init<std::shared_ptr<SystemDefinition>,
                             idx,

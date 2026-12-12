@@ -1131,9 +1131,7 @@ def test_bond_resolution_typename_and_typeid():
     
     # 1. Test using bond_typename directly
     updater1 = GPU_DyBondUpdater(hoomd.trigger.Periodic(1), cell, thermo)
-    harm = hoomd.md.bond.Harmonic()
-    harm.params["P-P"] = dict(k=200.0, r0=1.0)
-    sim.operations.integrator.forces.append(harm)
+    harm = _integrator_harmonic(sim)
     
     updater1[('P', 'P')] = {
         'bond': harm,
@@ -1259,6 +1257,146 @@ BOND_POTENTIALS = {
     "fene": (lambda: _fene_force(k=2.0, r0=2.0), "DyBondFENE"),
     "tether": (lambda: _tether_force(), "DyBondTether"),
 }
+
+
+
+@pytest.mark.parametrize("exclusion", ["1-3", "1-4"])
+def test_exclusions_that_follow_dynamic_bonds_are_refused(exclusion):
+    """Candidate pairs come from the neighbor list, so its exclusions must not track the bonds.
+
+    A 1-3 or 1-4 exclusion removes a pair whenever a dynamic bond completes the excluded
+    path, so the set of pairs a sweep may bond would depend on the current bonds and the
+    sampled distribution would no longer be the target. Attaching must fail and name it.
+    """
+    sim, updater = _frozen_pair_updater(dict(kon=10.0, koff=10.0))
+    updater.nlist.exclusions = [exclusion]
+    with pytest.raises(ValueError, match=f"exclusion.*'{exclusion}'"):
+        sim.run(1)
+
+
+@pytest.mark.parametrize("exclusions", [[], ["body"], ["angle", "constraint"]])
+def test_exclusions_fixed_by_static_topology_are_accepted(exclusions):
+    """Exclusions that dynamic bonds cannot change leave the candidate pairs bond-independent."""
+    sim, updater = _frozen_pair_updater(dict(kon=10.0, koff=10.0))
+    updater.nlist.exclusions = exclusions
+    sim.run(2)
+    assert sim.timestep == 2
+
+
+def test_exclusion_added_after_attach_is_refused_at_the_next_sweep():
+    """The exclusions can be reassigned after attach, so every sweep checks them."""
+    sim, updater = _frozen_pair_updater(dict(kon=10.0, koff=10.0))
+    sim.run(1)
+    updater.nlist.exclusions = ["1-3"]
+    with pytest.raises(ValueError, match="exclusion.*'1-3'"):
+        sim.run(1)
+
+
+def _integrator_harmonic(sim):
+    """The Harmonic bond force in sim's integrator."""
+    return next(f for f in sim.operations.integrator.forces
+                if isinstance(f, hoomd.md.bond.Harmonic))
+
+
+def test_bond_force_missing_from_the_integrator_is_refused():
+    """Metropolis must weigh bonds with the potential the dynamics samples.
+
+    With no bond force of DyBond's class in the integrator, bonds would form and break
+    by an energy that molecular dynamics never applies.
+    """
+    sim, _ = _frozen_pair_updater(dict(kon=10.0, koff=10.0))
+    sim.operations.integrator.forces.remove(_integrator_harmonic(sim))
+    with pytest.raises(ValueError, match="integrator"):
+        sim.run(1)
+
+
+def test_bond_force_with_other_parameters_than_the_integrator_is_refused():
+    """DyBond's bond force must match the integrator's for the dynamic bond type."""
+    sim, updater = _frozen_pair_updater(dict(kon=10.0, koff=10.0))
+    other = hoomd.md.bond.Harmonic()
+    other.params["A-B"] = dict(k=50.0, r0=1.0)
+    updater["A", "B"] = dict(bond=other, bond_typename="A-B", rmin=0.5, rmax=1.3,
+                             selfAvoidFlag=False, metropolisFlag=False, kon=10.0, koff=10.0)
+    with pytest.raises(ValueError, match="integrator"):
+        sim.run(1)
+
+
+def test_bond_force_counted_twice_by_the_integrator_is_refused():
+    """Two forces of the bond's class both act on every bond: the MD energy is twice DyBond's."""
+    sim, _ = _frozen_pair_updater(dict(kon=10.0, koff=10.0))
+    twin = hoomd.md.bond.Harmonic()
+    twin.params["A-B"] = dict(k=200.0, r0=1.0)
+    sim.operations.integrator.forces.append(twin)
+    with pytest.raises(ValueError, match="integrator"):
+        sim.run(1)
+
+
+@pytest.mark.parametrize("change", ["parameters", "removed"])
+def test_bond_force_changed_after_attach_is_refused_at_the_next_sweep(change):
+    """DyBond copies the bond parameters at attach, so a later change must not pass silently."""
+    sim, _ = _frozen_pair_updater(dict(kon=10.0, koff=10.0))
+    sim.run(1)
+    harm = _integrator_harmonic(sim)
+    if change == "parameters":
+        harm.params["A-B"] = dict(k=50.0, r0=1.0)
+    else:
+        sim.operations.integrator.forces.remove(harm)
+    with pytest.raises(ValueError, match="integrator"):
+        sim.run(1)
+
+
+@pytest.mark.parametrize("make_params,potential", [
+    (lambda: dict(k=-10.0, r0=1.0), hoomd.md.bond.Harmonic),
+    (lambda: dict(k=-10.0, r0=1.5, epsilon=1.0, sigma=0.9, delta=0.0), hoomd.md.bond.FENEWCA),
+    (lambda: dict(k=10.0, r0=1.5, epsilon=-1.0, sigma=0.9, delta=0.0), hoomd.md.bond.FENEWCA),
+    (lambda: dict(k_b=-10.0, l_min=0.7, l_c1=0.9, l_c0=1.2, l_max=1.4), hoomd.md.bond.Tether),
+], ids=["harmonic_k", "fene_k", "fene_epsilon", "tether_k_b"])
+def test_bond_potential_that_can_be_negative_is_refused(make_params, potential):
+    """A free pair forms with P_on exp(-u / kT), which a negative energy pushes above one.
+
+    Each supported potential is non-negative when its stiffness and energy parameters
+    are; a negative one makes the per-sweep probability saturate, biasing the
+    equilibrium constant the same way an over-large rate does.
+    """
+    force = potential()
+    force.params["A-B"] = make_params()
+    pos = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    sim, cell, thermo, n, dt = _make_sim(pos, [0, 1], ["A", "B"], ["A-B"], 10.0, seed=71,
+                                         frozen=True, device=hoomd.device.CPU,
+                                         bond_force=force)
+    updater = GPU_DyBondUpdater(hoomd.trigger.Periodic(1), cell, thermo)
+    updater["A", "B"] = dict(bond=force, bond_typename="A-B", rmin=0.5, rmax=1.3,
+                             selfAvoidFlag=False, metropolisFlag=True, kon=10.0, koff=10.0)
+    sim.operations.updaters.append(updater)
+    with pytest.raises(ValueError, match="negative"):
+        sim.run(1)
+
+
+NO_RELEASE = 0xFFFFFFFF
+
+
+@pytest.mark.parametrize("pair,release,follows", [
+    ((0.0, 3, 7), (0.0, 3, NO_RELEASE), True),    # no release at the site: always eligible
+    ((0.6, 3, 7), (0.5, 3, 9), True),             # drawn after the release
+    ((0.4, 3, 7), (0.5, 3, 9), False),            # drawn before the release
+    ((0.5, 3, 11), (0.5, 3, 9), True),            # tie: (3, 11) after released (3, 9)
+    ((0.5, 3, 7), (0.5, 3, 9), False),            # tie: (3, 7) before released (3, 9)
+    ((0.5, 1, 3), (0.5, 3, 9), False),            # tie: (1, 3) before released (3, 9)
+    ((0.5, 3, 9), (0.5, 3, 9), False),            # the released pair itself
+], ids=["no_release", "later", "earlier", "tie_after", "tie_before", "tie_lower_lo",
+        "same_pair"])
+def test_pair_follows_release_in_the_order_pairs_are_claimed(pair, release, follows):
+    """A site freed by a break may bond only to a pair visited after that break.
+
+    Pairs are claimed in the order (priority, lower tag, higher tag), so the release
+    must be compared in the same order: comparing priorities alone refuses a pair that
+    ties with the broken one even when it comes later, and a site never released must
+    accept any priority, including exactly zero.
+    """
+    priority, lo, hi = pair
+    release_priority, site, partner = release
+    assert dyb._dybond.pair_follows_release(priority, lo, hi, release_priority, site,
+                                            partner) is follows
 
 
 def _harmonic_force(k, r0, bond_types=("R-R",)):

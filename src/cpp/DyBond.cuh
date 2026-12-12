@@ -4,9 +4,12 @@
 #include <hoomd/BondedGroupData.cuh>
 #include <hoomd/ParticleData.cuh>
 
+#include "DyBondOrder.h"
+
 namespace hoomd
     {
 typedef unsigned int idx;
+
 template<class bond_class> struct DyBondParams
     {
     typedef typename bond_class::param_type BondParams;

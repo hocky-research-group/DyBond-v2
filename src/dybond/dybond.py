@@ -12,6 +12,14 @@ import weakref
 
 __all__ = ['DyBond', 'DyBondUpdater']
 
+#: Neighbor-list exclusions derived from bond paths: a dynamic bond completing such a path
+#: removes a candidate pair, so the candidates would depend on the bonds.
+_BOND_PATH_EXCLUSIONS = ('1-3', '1-4')
+
+#: Parameters of each supported bond potential that keep its energy non-negative when they
+#: are non-negative.
+_NONNEGATIVE_BOND_PARAMS = {'Harmonic': ('k',), 'FENEWCA': ('k', 'epsilon'), 'Tether': ('k_b',)}
+
 
 class _AttachError(hoomd.error.SimulationDefinitionError, ValueError):
     """Configuration error at attach: a ValueError that HOOMD's _attach rolls back.
@@ -262,7 +270,41 @@ class DyBondUpdater(operation.Updater):
         if len(thermostats) != 1:
             raise ValueError("use_set_temperature needs exactly one Langevin or Brownian "
                              f"method in the integrator, found {len(thermostats)}")
+        self._check_thermostat_covers_reactive_particles(thermostats[0])
         return float(thermostats[0].kT(timestep))
+
+    def _check_thermostat_covers_reactive_particles(self, thermostat):
+        """Checks that the thermostat integrates every reactive particle.
+
+        thermostat (hoomd.md.methods.Method): the Langevin or Brownian method whose kT the
+            rates use. A rigid constituent counts as covered when its body's centre is.
+
+        The filter is evaluated only when the method or its filter object changes, since the
+        particle types and bodies are fixed after attach.
+
+        Raises:
+            ValueError: a particle of a reactive type is outside the thermostat's filter.
+        """
+        key = (id(thermostat), id(thermostat.filter))
+        if getattr(self, '_covered_thermostat', None) == key:
+            return
+        state = self._simulation.state
+        snap = state.get_snapshot()
+        if snap.communicator.rank == 0:
+            reactive = {name for bond in self.dybonds for pair in bond.names for name in pair}
+            type_ids = [i for i, t in enumerate(snap.particles.types) if t in reactive]
+            tags = np.flatnonzero(np.isin(snap.particles.typeid, type_ids))
+            covered = np.zeros(snap.particles.N, dtype=bool)
+            covered[np.asarray(thermostat.filter(state), dtype=np.int64)] = True
+            body = np.asarray(snap.particles.body, dtype=np.int64)
+            for tag in tags:
+                centre = body[tag]
+                if not covered[tag] and not (0 <= centre != tag and covered[centre]):
+                    raise ValueError(
+                        f"use_set_temperature: the thermostat's filter leaves out reactive "
+                        f"particle {int(tag)}, so the set kT is not that particle's "
+                        "temperature; filter every reactive particle (or its rigid body)")
+        self._covered_thermostat = key
 
     def _integrator_dt(self):
         """Return the dt of the active integrator, looked up at each call.
@@ -286,6 +328,8 @@ class DyBondUpdater(operation.Updater):
             if updater is None:
                 raise RuntimeError("DyBond: the DyBond updater no longer exists")
             dt = updater._integrator_dt()
+            updater._check_exclusions()
+            updater._check_bond_forces()
             if dt != updater._checked_dt:
                 updater._check_sweep_probabilities(dt)
                 updater._checked_dt = dt
@@ -439,20 +483,110 @@ class DyBondUpdater(operation.Updater):
                         "and bias the equilibrium constant; shorten the updater "
                         "period or lower the rate")
 
+    def _bond_type_name(self, bond):
+        '''Returns the bond type name of a DyBond spec, resolving a type id.
+
+        bond (DyBond): a reaction of this updater.
+        '''
+        if isinstance(bond.name, str):
+            return bond.name
+        return self._simulation.state.bond_types[int(bond.name)]
+
+    def _check_exclusions(self):
+        '''
+        Checks that the neighbor list excludes no pair by a bond path.
+
+        Candidate pairs come from the neighbor list. A 1-3 or 1-4 exclusion removes a pair
+        whenever a dynamic bond completes the excluded path, so the pairs a sweep may bond
+        would depend on the bonds and the sweep would not sample the target distribution.
+        Runs at attach and at every sweep, since the exclusions can be reassigned.
+
+        Raises:
+            ValueError: the neighbor list has a 1-3 or 1-4 exclusion.
+        '''
+        found = [e for e in self.nlist.exclusions if e in _BOND_PATH_EXCLUSIONS]
+        if found:
+            raise ValueError(
+                f"DyBond: neighbor list exclusion(s) {', '.join(repr(e) for e in found)} "
+                "follow the bonds, so the candidate pairs would depend on the dynamic bonds; "
+                "give DyBond a neighbor list without them (exclusions fixed by static "
+                "topology, such as 'body', are fine)")
+
+    def _check_bond_forces(self):
+        '''
+        Checks that molecular dynamics applies the bond potential DyBond weighs bonds with.
+
+        The active integrator must hold exactly one force of each reaction's bond class,
+        with the same parameters for the reaction's bond type as when DyBond attached
+        (DyBond copies them then). An equivalent force in a replacement integrator passes.
+        Runs at attach and at every sweep.
+
+        Raises:
+            ValueError: the integrator holds no such force, more than one, or one whose
+                parameters differ.
+        '''
+        integrator = self._simulation.operations.integrator
+        forces = [] if integrator is None else list(integrator.forces)
+        for bond in self.dybonds:
+            name = self._bond_type_name(bond)
+            cls = type(bond.bond)
+            same = [f for f in forces if type(f) is cls]
+            if len(same) != 1:
+                raise ValueError(
+                    f"DyBond '{name}': the integrator holds {len(same)} {cls.__name__} bond "
+                    "forces; it must hold exactly one, the potential DyBond weighs bonds with")
+            expected = getattr(bond, '_attached_params', None)
+            if expected is None:
+                expected = dict(bond.bond.params[name])
+            applied = dict(same[0].params[name])
+            if applied != expected:
+                raise ValueError(
+                    f"DyBond '{name}': the integrator's {cls.__name__} parameters for "
+                    f"'{name}' are {applied}, but DyBond weighs bonds with {expected}")
+
+    def _check_bond_energy_sign(self):
+        '''
+        Checks that no Metropolis reaction can see a negative bond energy.
+
+        A free pair forms with P_on exp(-u / kT). Each supported potential is non-negative
+        when the parameters in _NONNEGATIVE_BOND_PARAMS are, and a negative u can push the
+        product above one, where it saturates and biases the equilibrium constant.
+
+        Raises:
+            ValueError: one of those parameters is negative or not a number.
+        '''
+        for bond in self.dybonds:
+            if not bond.metropolisFlag:
+                continue
+            cls = type(bond.bond).__name__
+            name = self._bond_type_name(bond)
+            params = bond.bond.params[name]
+            for key in _NONNEGATIVE_BOND_PARAMS.get(cls, ()):
+                value = float(params[key])
+                if not value >= 0:
+                    raise ValueError(
+                        f"DyBond '{name}': {cls} {key} = {value} is negative, so the bond "
+                        "energy can be negative and P_on exp(-u / kT) can exceed one")
+
     def _detach_hook(self):
         '''Releases this updater's reactive particle types.'''
         sim = getattr(self, '_simulation', None)
         if sim is not None:
             sim.__dict__.get('_dybond_reactive_types', {}).pop(id(self), None)
+        self._covered_thermostat = None
 
     def _attach_hook(self):
         # validate before any C++ object or dependency attaches: HOOMD treats an operation with
         # a C++ object as attached and does not rerun this hook
         try:
+            self._covered_thermostat = None
             dt = self._integrator_dt()
             if self._use_set_temperature:
                 self._set_temperature(self._simulation.timestep)
             self._check_sweep_probabilities(dt)
+            self._check_exclusions()
+            self._check_bond_forces()
+            self._check_bond_energy_sign()
             self._check_initial_dynamic_bonds()
             self._claim_reactive_types()
         except ValueError as err:
@@ -475,6 +609,7 @@ class DyBondUpdater(operation.Updater):
         for bond in self.dybonds:
             bond._set_time(period = self.period,dt = dt,nearestNeighbor=self.nearestNeighbor,allPairs=self.allPairs)
             bond._attach(self._simulation)
+            bond._attached_params = dict(bond.bond.params[self._bond_type_name(bond)])
             self._cpp_obj.addDyBond(bond._cpp_obj)
             for (typeA, typeB) in bond.names:
                 try:
