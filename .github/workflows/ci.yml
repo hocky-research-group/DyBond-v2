@@ -1,0 +1,63 @@
+name: CI
+
+# Builds the plugin by running the README's CPU install instructions verbatim in a fresh
+# conda-forge environment, then runs the test suite. A change that breaks the documented
+# install (a compiler the build no longer accepts, a dependency the recipe does not pin,
+# an install script that misbehaves, a module that fails to load) fails here.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  readme-cpu-install:
+    name: README CPU install (${{ matrix.os }}, HOOMD ${{ matrix.hoomd }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        # "latest" runs the recipe exactly as written; a version pins HOOMD-blue to a
+        # release in the README's tested configurations.
+        hoomd: [latest, "5.3.1"]
+    defaults:
+      run:
+        shell: bash -el {0}
+    env:
+      CONDA_ALWAYS_YES: "true"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: conda-incubator/setup-miniconda@v4
+        with:
+          miniforge-version: latest
+          auto-activate: false
+
+      - name: Extract the README's CPU instructions
+        run: |
+          bash .github/scripts/readme_block.sh README.md "### CPU (Linux or macOS)" > "$RUNNER_TEMP/readme_cpu.sh"
+          if [ "${{ matrix.hoomd }}" != latest ]; then
+            grep -q ' hoomd ' "$RUNNER_TEMP/readme_cpu.sh"
+            sed -i.orig 's/ hoomd / "hoomd=${{ matrix.hoomd }}" /' "$RUNNER_TEMP/readme_cpu.sh"
+          fi
+          cat "$RUNNER_TEMP/readme_cpu.sh"
+
+      - name: Run them
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/readme_cpu.sh"
+
+      - name: Record the environment
+        if: always()
+        run: conda list -n dybond || true
