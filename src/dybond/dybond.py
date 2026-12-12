@@ -427,20 +427,35 @@ class DyBondUpdater(operation.Updater):
         bonds would read as free once either broke. Runs before anything is
         claimed or built, so a refused state leaves the updater unattached.
 
+        A bond is dynamic when both its bond type and its endpoint particle types
+        are one of this updater's reactions, as the C++ code decides which bonds
+        it may break; a bond of a dynamic type between other particle types is
+        static.
+
         Raises:
-            ValueError: a particle carries two or more bonds whose type is one
-                of this updater's dynamic bond types.
+            ValueError: a particle carries two or more dynamic bonds.
         '''
         snap = self._simulation.state.get_snapshot()
         if snap.communicator.rank != 0 or snap.bonds.N == 0:
             return
-        names = {bond.name if isinstance(bond.name, str)
-                 else self._simulation.state.bond_types[int(bond.name)]
-                 for bond in self.dybonds}
-        ids = [i for i, t in enumerate(snap.bonds.types) if t in names]
-        dynamic = np.isin(snap.bonds.typeid, ids)
-        counts = np.bincount(np.asarray(snap.bonds.group)[dynamic].ravel(),
-                             minlength=snap.particles.N)
+        bond_ids = {t: i for i, t in enumerate(snap.bonds.types)}
+        particle_ids = {t: i for i, t in enumerate(snap.particles.types)}
+        n_types = len(snap.particles.types)
+        reactions = []
+        for bond in self.dybonds:
+            name = (bond.name if isinstance(bond.name, str)
+                    else self._simulation.state.bond_types[int(bond.name)])
+            if name not in bond_ids:
+                continue
+            for a, b in bond.names:
+                lo, hi = sorted((particle_ids[a], particle_ids[b]))
+                reactions.append((bond_ids[name] * n_types + lo) * n_types + hi)
+        group = np.asarray(snap.bonds.group)
+        ends = np.asarray(snap.particles.typeid)[group]
+        keys = ((np.asarray(snap.bonds.typeid) * n_types + ends.min(axis=1)) * n_types
+                + ends.max(axis=1))
+        dynamic = np.isin(keys, reactions)
+        counts = np.bincount(group[dynamic].ravel(), minlength=snap.particles.N)
         over = np.flatnonzero(counts > 1)
         if over.size:
             tag = int(over[0])

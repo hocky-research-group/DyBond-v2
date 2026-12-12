@@ -868,6 +868,29 @@ def test_one_initial_dynamic_bond_per_site_is_accepted():
     assert sim.state.get_snapshot().bonds.N == 1
 
 
+def test_static_bonds_of_a_dynamic_type_between_other_types_are_not_counted():
+    """A bond counts as dynamic only if its endpoint types are a reaction's pair.
+
+    The bond type A-B is the A-B reaction's, but C-C bonds of that type are static: the
+    updater never makes or breaks them. A C particle holding two of them is valid.
+    """
+    pos = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0],
+                    [0.0, 4.0, 0.0], [1.0, 4.0, 0.0], [-1.0, 4.0, 0.0]])
+    sim, cell, thermo, n, dt = _make_sim(
+        pos, [0, 1, 2, 2, 2], ["A", "B", "C"], ["A-B"], 10.0, seed=71, frozen=True,
+        device=hoomd.device.CPU, static_bonds=[(0, (2, 3)), (0, (2, 4))])
+    harm = next(f for f in sim.operations.integrator.forces
+                if isinstance(f, hoomd.md.bond.Harmonic))
+    updater = GPU_DyBondUpdater(hoomd.trigger.Periodic(1), cell, thermo)
+    updater["A", "B"] = dict(bond=harm, bond_typename="A-B", rmin=0.5, rmax=1.3,
+                             selfAvoidFlag=False, metropolisFlag=False,
+                             kon=10.0, koff=0.0)
+    sim.operations.updaters.append(updater)
+    sim.run(2)
+    groups = {tuple(sorted(int(i) for i in g)) for g in sim.state.get_snapshot().bonds.group}
+    assert {(2, 3), (2, 4)} <= groups
+
+
 def _bond_history_on(device, n_checks=20):
     """Dynamic-bond sets over time for a frozen random A/B mixture.
 
