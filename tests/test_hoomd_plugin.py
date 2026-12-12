@@ -932,6 +932,49 @@ def test_reattached_updater_uses_the_bond_parameters_set_while_detached():
     assert updater._attached
 
 
+def test_removed_updater_releases_its_neighbor_list_thermo_and_bond_force():
+    """The updater attaches its neighbor list, thermo compute and bond force itself, so
+    removing it must give each back: once their other users are removed too, they are
+    detached and free to join another simulation."""
+    sim, updater = _frozen_pair_updater(dict(kon=10.0, koff=0.0))
+    sim.run(1)
+    integ = sim.operations.integrator
+    nlist, thermo = updater.nlist, updater.thermo
+    harm = next(f for f in integ.forces if isinstance(f, hoomd.md.bond.Harmonic))
+    sim.operations.updaters.remove(updater)
+    sim.operations.computes.remove(thermo)
+    sim.operations.integrator = None
+    assert not thermo._attached
+    assert not harm._attached
+    assert not nlist._attached
+
+
+def test_failed_attach_after_the_checks_leaves_nothing_held(monkeypatch):
+    """A failure while building the C++ updater releases the reactive-type claim and every
+    dependency attached so far; the same updater then attaches and runs."""
+    import hoomd.dybond.dybond as module
+    sim, updater = _frozen_pair_updater(dict(kon=10.0, koff=0.0))
+    thermo = updater.thermo
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("simulated C++ construction failure")
+
+    real = module._dybond.DyBondUpdaterGPU
+    monkeypatch.setattr(module._dybond, "DyBondUpdaterGPU", broken)
+    with pytest.raises(RuntimeError, match="simulated"):
+        sim.run(1)
+    assert not updater._attached
+    assert sim.__dict__.get("_dybond_reactive_types", {}) == {}
+    sim.operations.updaters.remove(updater)
+    sim.operations.computes.remove(thermo)
+    assert not thermo._attached
+    monkeypatch.setattr(module._dybond, "DyBondUpdaterGPU", real)
+    sim.operations.computes.append(thermo)
+    sim.operations.updaters.append(updater)
+    sim.run(1)
+    assert updater._attached
+
+
 def _bond_history_on(device, n_checks=20):
     """Dynamic-bond sets over time for a frozen random A/B mixture.
 

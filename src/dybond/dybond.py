@@ -642,10 +642,8 @@ class DyBondUpdater(operation.Updater):
                         "energy can be negative and P_on exp(-u / kT) can exceed one")
 
     def _detach_hook(self):
-        '''Releases this updater's reactive particle types and attached bond parameters.'''
-        sim = getattr(self, '_simulation', None)
-        if sim is not None:
-            sim.__dict__.get('_dybond_reactive_types', {}).pop(id(self), None)
+        '''Releases the type claim, the objects this updater attached, and the bond parameters.'''
+        self._release()
         self._covered_thermostat = None
         for bond in self.dybonds:
             bond._attached_params = None
@@ -667,9 +665,40 @@ class DyBondUpdater(operation.Updater):
             self._claim_reactive_types()
         except ValueError as err:
             raise _AttachError(str(err)) from err
-        # initialize the reflected c++ class
-        self.nlist._attach(self._simulation)
-        self.thermo._attach(self._simulation)
+        # From here on the updater holds a claim and attaches HOOMD objects itself; a failure
+        # gives all of it back, so HOOMD sees an unattached updater and can retry.
+        self._held = []
+        try:
+            self._build(dt)
+        except Exception as err:
+            self._cpp_obj = None
+            self._release()
+            raise _AttachError(f"DyBond: attaching failed and was undone: {err}") from err
+
+    def _hold(self, obj):
+        """Attach a HOOMD object this updater depends on, and remember to detach it.
+
+        obj (hoomd.operation._HOOMDBaseObject): neighbor list, thermo compute or bond force.
+        """
+        obj._attach(self._simulation)
+        self._held.append(obj)
+
+    def _release(self):
+        """Detach every object _hold attached, newest first, and drop the type claim."""
+        for obj in reversed(getattr(self, '_held', [])):
+            obj._detach()
+        self._held = []
+        sim = getattr(self, '_simulation', None)
+        if sim is not None:
+            sim.__dict__.get('_dybond_reactive_types', {}).pop(id(self), None)
+
+    def _build(self, dt):
+        """Build the C++ updater and its reactions after every check has passed.
+
+        dt (float): the integrator timestep the probabilities are built with.
+        """
+        self._hold(self.nlist)
+        self._hold(self.thermo)
         if isinstance(self._simulation.device,hoomd.device.CPU):
             cls = _dybond.DyBondUpdaterGPU
             self.nlist._cpp_obj.setStorageMode(
@@ -685,6 +714,7 @@ class DyBondUpdater(operation.Updater):
         for bond in self.dybonds:
             bond._set_time(period = self.period,dt = dt,nearestNeighbor=self.nearestNeighbor,allPairs=self.allPairs)
             bond._attach(self._simulation)
+            self._held.append(bond.bond)    # the reaction attached its bond force
             bond._attached_params = dict(bond.bond.params[self._bond_type_name(bond)])
             self._cpp_obj.addDyBond(bond._cpp_obj)
             for (typeA, typeB) in bond.names:
