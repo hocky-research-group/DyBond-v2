@@ -137,6 +137,22 @@ def test_default_follows_thermostat(device):
 
 
 @pytest.mark.parametrize("device", DEVICES)
+def test_set_temperature_ignores_the_thermo_filter_degrees_of_freedom(device):
+    """The set kT drives the rates even when the thermo filter holds no particles.
+
+    The thermo compute only carries the temperature to the bond code; with the set
+    temperature as the source, its filter's degrees of freedom must not silence the
+    reactions.
+    """
+    sim, _, nlist, _, harm = _hot_pair_sim(device, set_kT=T_COLD)
+    empty = hoomd.md.compute.ThermodynamicQuantities(filter=hoomd.filter.Null())
+    sim.operations.computes.append(empty)
+    sim.operations.updaters.append(_updater(nlist, empty, harm))
+    sim.run(3)
+    assert _num_bonds(sim) == 1
+
+
+@pytest.mark.parametrize("device", DEVICES)
 def test_flag_off_follows_kinetic_temperature(device):
     """Flag off: the hot kinetic temperature blocks binding despite a cold thermostat."""
     sim, _, nlist, thermo, harm = _hot_pair_sim(device, set_kT=T_COLD)

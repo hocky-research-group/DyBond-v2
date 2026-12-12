@@ -230,9 +230,16 @@ void DyBondUpdater::update(uint64_t timestep)
             pybind11::gil_scoped_acquire gil;
             temp = m_temperature_callback(timestep).cast<Scalar>();
             }
-        if (temp <= 1e-6 || translational_dof <= 0)
+        if (temp <= 1e-6)
             {
             return;
+            }
+        // The bond code reads temp = 2 properties[0] / translational_dof. With the set
+        // temperature as the source the thermo compute only carries that value, so its
+        // filter's degrees of freedom do not matter; any positive divisor gives temp back.
+        if (translational_dof <= 0)
+            {
+            translational_dof = Scalar(1.0);
             }
             {
             ArrayHandle<Scalar> h_set(m_set_temperature_properties,
