@@ -50,6 +50,8 @@ class DyBondUpdater : public Updater
     void update(uint64_t timestep);
     void addDyBond(std::shared_ptr<DyBondBase> dybond);
     void configure();
+    //! Molecule tag of each particle (indexed by tag), as configure() assigned them
+    std::vector<idx> getMolTags();
     //! Evaluate rates at callback(timestep), called every sweep; None = kinetic temperature
     void setTemperatureCallback(pybind11::object callback);
     //! Timestep size for the rates from callback(), called every sweep; None keeps the current dt
@@ -79,9 +81,6 @@ class DyBondUpdater : public Updater
     ///int getDyBondIndex(const idx& particleAType, const idx& particleBType);
     std::vector<idx> getShuffledIndices(idx size, uint64_t timestep);
     int getDyBondIndex(const BondData::members_t& bond_pair, const idx& bond_type);
-    void bondMolecules(std::vector<std::vector<idx>>& molMembers,
-                       const BondData::members_t& bond_pair);
-    idx getMolTag(std::vector<std::vector<idx>>& molMembers, idx particle_tag);
     void findBondsToBreak(const std::shared_ptr<DyBondBase>& dybond,
                           set<idx>& bondTags_toBreak,
                           std::vector<int4>& brokenEvents,

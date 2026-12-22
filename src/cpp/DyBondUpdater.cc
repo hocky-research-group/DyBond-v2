@@ -13,6 +13,7 @@
 #include <ctime>
 #include <iostream>
 #include <map>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <sstream>
@@ -87,26 +88,23 @@ void DyBondUpdater::setDtCallback(pybind11::object callback)
     m_dt_callback = callback;
     }
 
-bool min(std::vector<idx> A, std::vector<idx> B)
-    {
-    auto a = std::min_element(A.begin(), A.end());
-    auto b = std::min_element(B.begin(), B.end());
-    if (*a < *b)
-        {
-        return true;
-        }
-    else
-        {
-        return false;
-        }
-    }
-
 void DyBondUpdater::configure()
     {
     const idx num_bonds = m_bond_data->getN();
     const idx num_particles = m_pdata->getN();
     ArrayHandle<idx> h_bond_tags(m_bond_data->getTags(), access_location::host, access_mode::read);
-    std::vector<std::vector<idx>> mol_members;
+    /// Molecules from the static bonds, as a union-find forest over particle tags
+    std::vector<idx> mol_parent(num_particles);
+    std::iota(mol_parent.begin(), mol_parent.end(), idx(0));
+    auto find_root = [&mol_parent](idx tag)
+        {
+        while (mol_parent[tag] != tag)
+            {
+            mol_parent[tag] = mol_parent[mol_parent[tag]];
+            tag = mol_parent[tag];
+            }
+        return tag;
+        };
     std::vector<set<idx>> particleTagsToAdd;
     set<idx> allDybondParticleTags;
     std::map<idx, idx> dynamicBondsPerTag; ///< dynamic bonds at each tag in the initial state
@@ -120,8 +118,6 @@ void DyBondUpdater::configure()
     for (idx tag = 0; tag < num_particles; tag++)
         {
         m_mol_tags.push_back(-1);
-        mol_members.push_back(std::vector<idx>());
-        mol_members[tag].push_back(tag);
         idx particleType = m_pdata->getType(tag);
         for (idx i = 0; i < m_DyBonds.size(); i++)
             {
@@ -141,7 +137,7 @@ void DyBondUpdater::configure()
         int DyBond_index = getDyBondIndex(bond_pair, bond_type);
         if (DyBond_index == DYBOND_NOT_FOUND) /// ie. isStaticBond
             {
-            bondMolecules(mol_members, bond_pair);
+            mol_parent[find_root(bond_pair.tag[0])] = find_root(bond_pair.tag[1]);
             }
         else /// ie. isDynamicBond
             {
@@ -179,15 +175,19 @@ void DyBondUpdater::configure()
         m_DyBonds[i]->makeBonds(bondTagsToBond[i]);
         m_DyBonds[i]->setGPUStruct();
         }
-    /// Sort and save molecule tags,
+    /// Save molecule tags, numbering molecules in order of their smallest particle tag
     ArrayHandle<idx> h_molTags(m_mol_tags, access_location::host, access_mode::read);
-    std::sort(mol_members.begin(), mol_members.end(), min);
-    for (idx molTag = 0; molTag < mol_members.size(); molTag++)
+    const idx unnumbered = std::numeric_limits<idx>::max();
+    std::vector<idx> root_mol_tag(num_particles, unnumbered);
+    idx num_mols = 0;
+    for (idx tag = 0; tag < num_particles; tag++)
         {
-        for (const auto particleTag : mol_members.at(molTag))
+        idx& mol_tag = root_mol_tag[find_root(tag)];
+        if (mol_tag == unnumbered)
             {
-            h_molTags.data[particleTag] = molTag;
+            mol_tag = num_mols++;
             }
+        h_molTags.data[tag] = mol_tag;
         }
     assert(m_mol_tags.size() == num_particles);
     /// for (const auto &db : m_DyBonds)
@@ -195,6 +195,12 @@ void DyBondUpdater::configure()
     ///      db->printContainers();
     ///     }
     }
+std::vector<idx> DyBondUpdater::getMolTags()
+    {
+    ArrayHandle<idx> h_molTags(m_mol_tags, access_location::host, access_mode::read);
+    return std::vector<idx>(h_molTags.data, h_molTags.data + m_mol_tags.size());
+    }
+
 void DyBondUpdater::update(uint64_t timestep)
     {
     Updater::update(timestep);
@@ -334,35 +340,6 @@ int DyBondUpdater::getDyBondIndex(const BondData::members_t& bond_pair, const id
     return DyBond_index;
     }
 
-void DyBondUpdater::bondMolecules(std::vector<std::vector<idx>>& mol_members,
-                                  const BondData::members_t& bond_pair)
-    {
-    idx particleA_tag = bond_pair.tag[0];
-    idx particleB_tag = bond_pair.tag[1];
-    /// Find molecule associated with partcleI
-    idx particleA_moltag = getMolTag(mol_members, particleA_tag);
-    idx particleB_moltag = getMolTag(mol_members, particleB_tag);
-    /// If bound return
-    if (particleA_moltag == particleB_moltag)
-        {
-        return;
-        }
-    /// Else let A be the bigger molecule
-    if (mol_members.at(particleA_moltag).size() < mol_members.at(particleB_moltag).size())
-        {
-        auto temp = particleA_moltag;
-        particleA_moltag = particleB_moltag;
-        particleB_moltag = temp;
-        }
-    /// Add B to A, move B toBased,
-    mol_members[particleA_moltag].insert(mol_members.at(particleA_moltag).end(),
-                                         mol_members.at(particleB_moltag).begin(),
-                                         mol_members.at(particleB_moltag).end());
-    std::swap(mol_members[particleB_moltag], mol_members[mol_members.size() - 1]);
-    mol_members.pop_back();
-    return;
-    }
-
 void DyBondUpdater::findBondsToBreak(const std::shared_ptr<DyBondBase>& dybond,
                                      set<idx>& bondTags_toBreak,
                                      std::vector<int4>& brokenEvents,
@@ -473,22 +450,6 @@ void DyBondUpdater::makeBonds(
         }
     }
 
-idx DyBondUpdater::getMolTag(std::vector<std::vector<idx>>& mol_members, idx particle_tag)
-    {
-    size_t numMols = mol_members.size();
-    for (idx i = 0; i < numMols; i++)
-        {
-        for (const idx& j : mol_members.at(i))
-            {
-            if (j == particle_tag)
-                {
-                return i;
-                }
-            }
-        }
-    throw "Didn't find " + std::to_string(particle_tag) + "in any molecules";
-    }
-
 } // end gpu namespace
  
 namespace detail
@@ -502,6 +463,7 @@ void export_DyBondUpdaterGPU(pybind11::module& m)
                             std::shared_ptr<md::ComputeThermo>>())
         .def("addDyBond", &gpu::DyBondUpdater::addDyBond)
         .def("configure", &gpu::DyBondUpdater::configure)
+        .def("getMolTags", &gpu::DyBondUpdater::getMolTags)
         .def("setTemperatureCallback", &gpu::DyBondUpdater::setTemperatureCallback)
         .def("setDtCallback", &gpu::DyBondUpdater::setDtCallback);
     }
