@@ -6,6 +6,7 @@ authors:
   - family-names: Hocky
     given-names: Glen M.
 license: MIT
+version: 2.0.0
 title: "DyBond-v2: dynamic bonding for HOOMD-blue"
 abstract: "A HOOMD-blue plugin that forms and breaks bonds between reactive sites during a molecular dynamics run, on CPUs and GPUs, with sweeps that sample the equilibrium of bonds and positions."
 repository-code: "https://github.com/hocky-research-group/DyBond-v2"

@@ -1,6 +1,6 @@
 # Template CMakeLists.txt for plugins/components.
 CMAKE_MINIMUM_REQUIRED(VERSION 3.9 FATAL_ERROR)
-project(dybond LANGUAGES C CXX)
+project(dybond VERSION 2.0.0 LANGUAGES C CXX)
 #cmake_policy(SET CMP0074 NEW)
 set(COMPONENT_NAME dybond)
 
