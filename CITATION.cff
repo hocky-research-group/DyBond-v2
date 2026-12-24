@@ -1,0 +1,56 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite the paper given under preferred-citation."
+authors:
+  - family-names: Wilcoxson
+    given-names: Tanner A.
+  - family-names: Hocky
+    given-names: Glen M.
+license: MIT
+title: "DyBond-v2: dynamic bonding for HOOMD-blue"
+abstract: "A HOOMD-blue plugin that forms and breaks bonds between reactive sites during a molecular dynamics run, on CPUs and GPUs, with sweeps that sample the equilibrium of bonds and positions."
+repository-code: "https://github.com/hocky-research-group/DyBond-v2"
+keywords: [molecular dynamics, dynamic bonding, HOOMD-blue, GPU]
+preferred-citation:
+  type: article
+  title: "Simulation and Network Assembly Pipelines for Dynamically Bonded Soft Materials"
+  authors:
+    - family-names: Wilcoxson
+      given-names: Tanner A.
+    - family-names: Li
+      given-names: Tianhao
+    - family-names: Holoman
+      given-names: Tyla R.
+    - family-names: Mitra
+      given-names: Gaurav
+    - family-names: Truskett
+      given-names: Thomas M.
+    - family-names: Hocky
+      given-names: Glen M.
+  year: 2026
+  journal: arXiv
+  identifiers:
+    - type: other
+      value: "arXiv:2609.21204"
+  url: "https://arxiv.org/abs/2609.21204"
+references:
+  - type: article
+    title: "A coarse-grained simulation model for colloidal self-assembly via explicit mobile binders"
+    authors:
+      - family-names: Mitra
+        given-names: Gaurav
+      - family-names: Chang
+        given-names: Chuan
+      - family-names: McMullen
+        given-names: Angus
+      - family-names: Puchall
+        given-names: Daniela
+      - family-names: Brujic
+        given-names: Jasna
+      - family-names: Hocky
+        given-names: Glen M.
+    journal: Soft Matter
+    volume: 19
+    start: 4223
+    end: 4236
+    year: 2023
+    doi: 10.1039/d3sm00196b
