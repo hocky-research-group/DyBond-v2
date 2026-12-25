@@ -1,6 +1,6 @@
 # Template CMakeLists.txt for plugins/components.
 CMAKE_MINIMUM_REQUIRED(VERSION 3.9 FATAL_ERROR)
-project(dybond LANGUAGES C CXX)
+project(dybond VERSION 2.0.0 LANGUAGES C CXX)
 #cmake_policy(SET CMP0074 NEW)
 set(COMPONENT_NAME dybond)
 
@@ -39,7 +39,7 @@ if (ENABLE_HIP)
 set(_cuda_sources ${_${COMPONENT_NAME}_cu_sources})
 endif (ENABLE_HIP)
 
-pybind11_add_module(_${COMPONENT_NAME} SHARED ${_${COMPONENT_NAME}_sources} ${_cuda_sources} NO_EXTRAS)
+pybind11_add_module(_${COMPONENT_NAME} MODULE ${_${COMPONENT_NAME}_sources} ${_cuda_sources} NO_EXTRAS)
 # Alias into the HOOMD namespace so that plugins and symlinked components both work.
 add_library(HOOMD::_${COMPONENT_NAME} ALIAS _${COMPONENT_NAME})
 

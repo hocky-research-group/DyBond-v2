@@ -28,7 +28,6 @@ namespace hoomd
 namespace gpu
     {
 typedef unsigned int idx;
-template<class T, class Hash = std::hash<T>> using set = std::unordered_set<T, Hash>;
 
 class DyBondUpdater : public Updater
     {
@@ -51,11 +50,21 @@ class DyBondUpdater : public Updater
     void update(uint64_t timestep);
     void addDyBond(std::shared_ptr<DyBondBase> dybond);
     void configure();
+    //! Molecule tag of each particle (indexed by tag), as configure() assigned them
+    std::vector<idx> getMolTags();
+    //! Evaluate rates at callback(timestep), called every sweep; None = kinetic temperature
+    void setTemperatureCallback(pybind11::object callback);
+    //! Timestep size for the rates from callback(), called every sweep; None keeps the current dt
+    void setDtCallback(pybind11::object callback);
     //! Returns a list of log quantities this compute calculates
 
     private:
     std::shared_ptr<md::NeighborList> m_nlist;
     std::shared_ptr<md::ComputeThermo> m_thermo;
+    pybind11::object m_temperature_callback;
+    pybind11::object m_dt_callback;
+    //! One-element stand-in for the thermo properties: kinetic energy that gives the set kT
+    GPUArray<Scalar> m_set_temperature_properties;
     std::vector<std::shared_ptr<DyBondBase>> m_DyBonds;
     std::shared_ptr<BondData> m_bond_data;
     std::unordered_map<std::pair<idx, idx>, idx, particle_type_pair_hash> m_typePair_to_dybond;
@@ -72,9 +81,6 @@ class DyBondUpdater : public Updater
     ///int getDyBondIndex(const idx& particleAType, const idx& particleBType);
     std::vector<idx> getShuffledIndices(idx size, uint64_t timestep);
     int getDyBondIndex(const BondData::members_t& bond_pair, const idx& bond_type);
-    void bondMolecules(std::vector<std::vector<idx>>& molMembers,
-                       const BondData::members_t& bond_pair);
-    idx getMolTag(std::vector<std::vector<idx>>& molMembers, idx particle_tag);
     void findBondsToBreak(const std::shared_ptr<DyBondBase>& dybond,
                           set<idx>& bondTags_toBreak,
                           std::vector<int4>& brokenEvents,
