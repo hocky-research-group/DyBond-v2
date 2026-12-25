@@ -68,10 +68,12 @@ cd tests && python -m pytest
 
 ### GPU (Linux, NVIDIA)
 
-The packages below match the tested GPU configuration.
+The packages below match the tested GPU configuration. `cuda-toolkit` supplies `nvcc` and
+the CUDA development libraries (cuFFT, cuSOLVER, cuSPARSE, cuBLAS, the profiler API) that
+HOOMD-blue's CMake package requires; `cuda-nvcc` alone is not enough.
 
 ```bash
-conda create -n dybond -c conda-forge python=3.13 "hoomd=*=gpu*" "cuda-version=12.8" cuda-nvcc \
+conda create -n dybond -c conda-forge python=3.13 "hoomd=5.3.1=*gpu*" "cuda-version=12.8" cuda-toolkit \
     cmake "eigen=3" pybind11 gsd numpy pytest cxx-compiler
 conda activate dybond
 bash install.sh
