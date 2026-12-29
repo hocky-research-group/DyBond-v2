@@ -398,16 +398,85 @@ class DyBondUpdater(operation.Updater):
                     value['Tmelt'], value.get('alpha', 200.0),
                     value.get('kon_melt', 0.0), value.get('koff_melt', 0.0)
                 )
-            self.specs[key] = spec
         else:
-            self.specs[key] = value
+            spec = value
+        self._replace_reaction(key, spec)
 
     def __getitem__(self, key):
         return self.specs[key]
 
     def append(self, spec):
+        '''
+        Adds a reaction on each of its type pairs.
+
+        spec (DyBond): the reaction; appending one already registered changes nothing.
+
+        Raises:
+            ValueError: another reaction already covers one of its type pairs, in
+                either order of the two types.
+        '''
+        self._check_one_reaction_per_pair(self.dybonds + [spec])
         for (a, b) in spec.names:
             self.specs[(a, b)] = spec
+
+    @staticmethod
+    def _type_pair(a, b):
+        '''Returns the particle-type pair (a, b) as a sorted tuple of names.'''
+        return tuple(sorted((str(a), str(b))))
+
+    def _check_one_reaction_per_pair(self, reactions):
+        '''
+        Checks that no particle-type pair has more than one reaction.
+
+        reactions (list[DyBond]): the reactions to check; one listed twice counts once.
+
+        The target distribution has one k_on / k_off and one bond energy per pair, and
+        the sweep orders breaks and makes, and frees sites, per reaction. Two reactions
+        on one pair have not been shown to sample a defined distribution.
+
+        Raises:
+            ValueError: two reactions cover the same type pair, naming the pair and
+                both bond types.
+        '''
+        owner = {}
+        for reaction in reactions:
+            for (a, b) in reaction.names:
+                pair = self._type_pair(a, b)
+                other = owner.setdefault(pair, reaction)
+                if other is not reaction:
+                    raise ValueError(
+                        f"DyBond: particle types {pair} already have a reaction with bond "
+                        f"type {other.name!r}; a second reaction with bond type "
+                        f"{reaction.name!r} on the same pair is not supported. Give each "
+                        "type pair one reaction, or assign updater[A, B] to replace it")
+
+    def _replace_reaction(self, key, spec):
+        '''
+        Registers spec under key, replacing the reaction on that type pair.
+
+        key (tuple): the two particle types, in either order.
+        spec (DyBond): the new reaction.
+
+        A reaction that covers only this pair is replaced and keeps its place in the
+        order of reactions. One that also covers other pairs is not split.
+
+        Raises:
+            ValueError: a reaction covering this pair and other pairs exists, or spec
+                covers a pair another reaction holds.
+        '''
+        pair = self._type_pair(*key)
+        replaced = [r for r in self.dybonds
+                    if {self._type_pair(a, b) for (a, b) in r.names} == {pair}]
+        self._check_one_reaction_per_pair(
+            [r for r in self.dybonds if not any(r is old for old in replaced)] + [spec])
+        specs = {}
+        for k, r in self.specs.items():
+            if any(r is old for old in replaced):
+                specs.setdefault(key, spec)
+            else:
+                specs[k] = r
+        specs[key] = spec
+        self.specs = specs
 
     def _claim_reactive_types(self):
         '''
@@ -653,6 +722,8 @@ class DyBondUpdater(operation.Updater):
         # a C++ object as attached and does not rerun this hook
         try:
             self._covered_thermostat = None
+            # a registered reaction's pairs can change through DyBond.add_particles
+            self._check_one_reaction_per_pair(self.dybonds)
             dt = self._integrator_dt()
             if self._use_set_temperature:
                 self._set_temperature(self._simulation.timestep)

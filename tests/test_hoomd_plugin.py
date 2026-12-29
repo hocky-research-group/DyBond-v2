@@ -1113,61 +1113,131 @@ def test_ABCD_dynamic_competition_rearranges():
     assert (n_ab / n_ac) > 1.5 and (n_dc / n_db) > 1.5, totals
 
 
-def test_same_endpoint_bond_types_unbind_by_exact_bond_type():
-    """Regression for unbinding by endpoint type instead of bond type.
-
-    Two dynamic bond types share the same A/B particle types but have different
-    HOOMD bond types and different off-rates. A pre-existing bond of the "slow"
-    type must not be removed when the "fast" type updater runs."""
-    pos = np.array([[0, 0, 0], [1.0, 0, 0], [4.0, 0, 0], [5.0, 0, 0]], float)
-    snap = hoomd.Snapshot()
-    snap.particles.N = 4
-    snap.particles.types = ["A", "B"]
-    snap.particles.typeid[:] = np.array([0, 1, 0, 1], dtype=int)
-    snap.particles.position[:] = pos
-    snap.particles.mass[:] = 1.0
-    snap.configuration.box = [20.0, 20.0, 20.0, 0, 0, 0]
-    snap.bonds.types = ["A-B-fast", "A-B-slow"]
-    snap.bonds.N = 1
-    snap.bonds.group[:] = np.array([[2, 3]], dtype=int)
-    snap.bonds.typeid[:] = np.array([1], dtype=int)
-
-    sim = hoomd.Simulation(device=_get_device(), seed=11)
-    sim.create_state_from_snapshot(snap)
-
-    dt = 0.001
-    integ = hoomd.md.Integrator(dt=dt)
-    cell = hoomd.md.nlist.Cell(buffer=0.4, exclusions=[])
-    wca = hoomd.md.pair.LJ(nlist=cell, mode="shift")
-    for a, b in itertools.combinations_with_replacement(["A", "B"], 2):
-        wca.params[(a, b)] = dict(epsilon=1.0, sigma=1.0)
-        wca.r_cut[(a, b)] = 2.0 ** (1.0 / 6.0)
-    integ.forces.append(wca)
+def _harmonic(*bond_types):
+    """A harmonic bond force with r0 = 1 for each named bond type."""
     harm = hoomd.md.bond.Harmonic()
-    harm.params["A-B-fast"] = dict(k=200.0, r0=1.0)
-    harm.params["A-B-slow"] = dict(k=200.0, r0=1.0)
-    integ.forces.append(harm)
-    sim.operations.integrator = integ
-    thermo = hoomd.md.compute.ThermodynamicQuantities(filter=hoomd.filter.All())
-    sim.operations.computes.append(thermo)
+    for bt in bond_types:
+        harm.params[bt] = dict(k=200.0, r0=1.0)
+    return harm
+
+
+def _reaction(bond, name, A, B, koff=1.0):
+    return GPU_DyBond(name=name, bond=bond, kon=1.0, koff=koff, rmin=0.8, rmax=1.3,
+                      nameA=A, nameB=B, selfAvoidFlag=False)
+
+
+@pytest.mark.parametrize("second", [("A", "B"), ("B", "A")])
+def test_append_refuses_a_second_reaction_on_one_type_pair(second):
+    """Each type pair holds one reaction, whichever order its types are named in.
+
+    The sweep releases a site only for the reaction whose bond broke, so a second
+    reaction on the same pair could re-form the bond within the sweep that broke it,
+    and its sampling is not established. Registering one must fail, naming the pair
+    and both bond types, and must leave the first reaction in place."""
+    harm = _harmonic("A-B-fast", "A-B-slow")
+    updater = GPU_DyBondUpdater(hoomd.trigger.Periodic(1),
+                                hoomd.md.nlist.Cell(buffer=0.4),
+                                hoomd.md.compute.ThermodynamicQuantities(hoomd.filter.All()))
+    fast = _reaction(harm, "A-B-fast", "A", "B")
+    updater.append(fast)
+    with pytest.raises(ValueError, match=r"'A'.*'B'.*'A-B-fast'.*'A-B-slow'"):
+        updater.append(_reaction(harm, "A-B-slow", *second))
+    assert updater.dybonds == [fast]
+
+
+def test_append_of_the_same_reaction_twice_keeps_one():
+    """Appending a reaction already registered changes nothing."""
+    harm = _harmonic("A-B")
+    updater = GPU_DyBondUpdater(hoomd.trigger.Periodic(1),
+                                hoomd.md.nlist.Cell(buffer=0.4),
+                                hoomd.md.compute.ThermodynamicQuantities(hoomd.filter.All()))
+    reaction = _reaction(harm, "A-B", "A", "B")
+    updater.append(reaction)
+    updater.append(reaction)
+    assert updater.dybonds == [reaction]
+
+
+@pytest.mark.parametrize("key", [("A", "B"), ("B", "A")])
+def test_setitem_replaces_the_reaction_on_its_type_pair(key):
+    """Assigning a pair again replaces its reaction instead of adding a second."""
+    harm = _harmonic("A-B-fast", "A-B-slow")
+    updater = GPU_DyBondUpdater(hoomd.trigger.Periodic(1),
+                                hoomd.md.nlist.Cell(buffer=0.4),
+                                hoomd.md.compute.ThermodynamicQuantities(hoomd.filter.All()))
+    common = dict(bond=harm, kon=1.0, rmin=0.8, rmax=1.3, selfAvoidFlag=False)
+    updater["A", "B"] = dict(bond_typename="A-B-fast", koff=1.0, **common)
+    updater[key] = dict(bond_typename="A-B-slow", koff=0.0, **common)
+    assert [(r.name, r.koff) for r in updater.dybonds] == [("A-B-slow", 0.0)]
+    assert updater[key].name == "A-B-slow"
+
+
+def test_setitem_refuses_to_split_a_reaction_over_several_pairs():
+    """Assigning one pair of a reaction that covers several pairs is refused.
+
+    Replacing it would drop the reaction from its other pairs, and keeping it would
+    leave two reactions on the assigned pair."""
+    harm = _harmonic("X", "Y")
+    updater = GPU_DyBondUpdater(hoomd.trigger.Periodic(1),
+                                hoomd.md.nlist.Cell(buffer=0.4),
+                                hoomd.md.compute.ThermodynamicQuantities(hoomd.filter.All()))
+    wide = _reaction(harm, "X", "A", "B")
+    wide.add_particles("A", "C")
+    updater.append(wide)
+    with pytest.raises(ValueError, match=r"'A'.*'B'.*'X'.*'Y'"):
+        updater["A", "B"] = dict(bond=harm, bond_typename="Y", kon=1.0, koff=1.0,
+                                 rmin=0.8, rmax=1.3, selfAvoidFlag=False)
+    assert updater.dybonds == [wide]
+
+
+def test_attach_refuses_a_pair_added_to_a_registered_reaction():
+    """A pair added to a reaction after registration is checked again at attach."""
+    pos = np.array([[0, 0, 0], [1.0, 0, 0]], float)
+    sim, cell, thermo, _, dt = _make_sim(pos, [0, 1], ["A", "B"], ["A-B-fast", "A-B-slow"],
+                                         20.0, frozen=True)
+    harm = sim.operations.integrator.forces[1]
+    updater = GPU_DyBondUpdater(hoomd.trigger.Periodic(1), cell, thermo)
+    updater.append(_reaction(harm, "A-B-fast", "A", "B"))
+    slow = _reaction(harm, "A-B-slow", "A", "A")
+    updater.append(slow)
+    slow.add_particles("B", "A")
+    sim.operations.updaters.append(updater)
+    with pytest.raises(ValueError, match=r"'A'.*'B'.*'A-B-fast'.*'A-B-slow'"):
+        sim.run(0)
+
+
+def test_reactions_sharing_a_bond_force_break_only_their_own_bond_type():
+    """A reaction breaks bonds of its own bond type only, not every bond on its pair.
+
+    Two reactions on distinct type pairs share one harmonic force: "fast" (A-B,
+    k_off dt = 1) and "slow" (C-D, k_off = 0), neither forming bonds. The A-B bond
+    of type "fast" must break in the first sweep; an A-B bond of type "slow" is
+    static, since no reaction makes slow bonds on A-B, and must survive, as must
+    the slow reaction's own C-D bond. The fast bond's breaking shows the sweep ran;
+    the particles are frozen, so every bond stays inside the window."""
+    pos = np.array([[0, 0, 0], [1.0, 0, 0], [4.0, 0, 0], [5.0, 0, 0],
+                    [0, 4.0, 0], [1.0, 4.0, 0]], float)
+    sim, cell, thermo, n, dt = _make_sim(
+        pos, [0, 1, 0, 1, 2, 3], ["A", "B", "C", "D"], ["fast", "slow"], 20.0,
+        seed=11, frozen=True, static_bonds=[(0, (0, 1)), (1, (2, 3)), (1, (4, 5))])
 
     bonder = DyBond(hoomd.trigger.Periodic(1), cell, thermo)
-    bonder._updater.use_set_temperature = False   # no thermostat: kinetic temperature
     common = dict(nondybonds=0, r0=1.0, rmin=0.8, rmax=1.3, kspring=200.0,
                   flag_temperature=0, flag_force=0, flag_metropolis=0,
                   Tmelt=1.6, alpha=200.0, kon_init=0.0, kon_melt=0.0,
                   koff_melt=0.0, checksteps=1, dt=dt,
-                  particle_clusterids="0 1 2 3", self_avoiding=0, userseed=7)
-    bonder.set_params(bond_type="A-B-fast", A="A", B="B", koff_init=1000.0, **common)
-    bonder.set_params(bond_type="A-B-slow", A="A", B="B", koff_init=0.0, **common)
+                  particle_clusterids="0 1 2 3 4 5", self_avoiding=0, userseed=7)
+    bonder.set_params(bond_type="fast", A="A", B="B", koff_init=1.0 / dt, **common)
+    bonder.set_params(bond_type="slow", A="C", B="D", koff_init=0.0, **common)
     sim.operations.updaters.append(bonder)
 
     sim.run(2)
+    assert sorted(r.name for r in bonder._updater.dybonds) == ["fast", "slow"]
     snap = sim.state.get_snapshot()
-    assert snap.bonds.N == 1
-    assert int(np.asarray(snap.bonds.typeid)[0]) == 1
-    assert bonder.get_bonds_made("A-B-fast") == 0
-    assert bonder.get_bonds_made("A-B-slow") == 1
+    remaining = sorted((tuple(sorted(int(t) for t in g)), int(b))
+                       for g, b in zip(snap.bonds.group, snap.bonds.typeid))
+    assert remaining == [((2, 3), 1), ((4, 5), 1)]
+    assert bonder.get_bonds_made("fast") == 0
+    assert bonder.get_bonds_made("slow") == 1
 
 
 def test_zero_temperature_guards_bind_and_unbind():
