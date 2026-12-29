@@ -1189,6 +1189,75 @@ def test_setitem_refuses_to_split_a_reaction_over_several_pairs():
     assert updater.dybonds == [wide]
 
 
+def _updater():
+    return GPU_DyBondUpdater(hoomd.trigger.Periodic(1), hoomd.md.nlist.Cell(buffer=0.4),
+                             hoomd.md.compute.ThermodynamicQuantities(hoomd.filter.All()))
+
+
+def _reaction_params(bond, name, koff=1.0):
+    return dict(bond=bond, bond_typename=name, kon=1.0, koff=koff, rmin=0.8, rmax=1.3,
+                selfAvoidFlag=False)
+
+
+def test_reaction_is_found_under_either_type_order():
+    """A pair's reaction is retrieved by either order of its types, also after it is
+    replaced through the other order."""
+    harm = _harmonic("A-B-fast", "A-B-slow")
+    updater = _updater()
+    updater["A", "B"] = _reaction_params(harm, "A-B-fast")
+    assert updater["B", "A"].name == "A-B-fast"
+    updater["B", "A"] = _reaction_params(harm, "A-B-slow")
+    assert updater["A", "B"].name == "A-B-slow"
+    assert updater["B", "A"].name == "A-B-slow"
+    assert [r.name for r in updater.dybonds] == ["A-B-slow"]
+
+
+def test_setitem_refuses_a_reaction_whose_pairs_differ_from_the_key():
+    """Assigning a DyBond under a key it does not cover is refused and removes nothing."""
+    harm = _harmonic("A-B", "C-D")
+    updater = _updater()
+    updater["A", "B"] = _reaction_params(harm, "A-B")
+    original = updater["A", "B"]
+    with pytest.raises(ValueError, match=r"\('A', 'B'\).*\('C', 'D'\)"):
+        updater["B", "A"] = _reaction(harm, "C-D", "C", "D")
+    assert updater.dybonds == [original]
+
+
+def test_setitem_replaces_a_reaction_on_a_group_of_pairs_only_whole():
+    """A key naming groups of types covers every pair between them: assigning the same
+    key replaces that reaction, while assigning one of its pairs is refused."""
+    harm = _harmonic("X", "Y", "Z")
+    updater = _updater()
+    updater[("A", "B"), "C"] = _reaction_params(harm, "X")
+    assert sorted(updater[("A", "B"), "C"].names) == [("A", "C"), ("B", "C")]
+    updater[("A", "B"), "C"] = _reaction_params(harm, "Y")
+    assert [r.name for r in updater.dybonds] == ["Y"]
+    with pytest.raises(ValueError, match=r"'A'.*'C'.*'Y'.*'Z'"):
+        updater["A", "C"] = _reaction_params(harm, "Z")
+    assert [r.name for r in updater.dybonds] == ["Y"]
+
+
+@pytest.mark.parametrize("how", ["setitem", "append"])
+def test_reactions_cannot_change_once_attached(how):
+    """The C++ updater holds the reactions built at attach, so changing the Python set
+    afterwards would leave the sweep running reactions the checks no longer see."""
+    pos = np.array([[0, 0, 0], [1.0, 0, 0]], float)
+    sim, cell, thermo, _, dt = _make_sim(pos, [0, 1], ["A", "B", "C"],
+                                         ["A-B-fast", "A-B-slow"], 20.0, frozen=True)
+    harm = sim.operations.integrator.forces[1]
+    updater = GPU_DyBondUpdater(hoomd.trigger.Periodic(1), cell, thermo)
+    updater["A", "B"] = _reaction_params(harm, "A-B-fast")
+    sim.operations.updaters.append(updater)
+    sim.run(0)
+    original = updater.dybonds
+    with pytest.raises(RuntimeError, match="attached"):
+        if how == "setitem":
+            updater["B", "A"] = _reaction_params(harm, "A-B-slow")
+        else:
+            updater.append(_reaction(harm, "A-B-slow", "A", "C"))
+    assert updater.dybonds == original
+
+
 def test_attach_refuses_a_pair_added_to_a_registered_reaction():
     """A pair added to a reaction after registration is checked again at attach."""
     pos = np.array([[0, 0, 0], [1.0, 0, 0]], float)

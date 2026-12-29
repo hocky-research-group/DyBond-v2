@@ -9,6 +9,7 @@ from hoomd.logging import log, Loggable, modify_namespace;
 import math
 import numpy as np
 import weakref
+from types import SimpleNamespace
 
 __all__ = ['DyBond', 'DyBondUpdater']
 
@@ -360,6 +361,7 @@ class DyBondUpdater(operation.Updater):
     def __setitem__(self, key, value):
         if not isinstance(key, tuple) or len(key) != 2:
             raise KeyError("Key must be a tuple of two particle types, e.g. ('A', 'B')")
+        self._check_detached()
         if isinstance(value, dict):
             required = ['bond', 'kon', 'koff', 'rmin', 'rmax']
             missing = [k for k in required if k not in value]
@@ -403,7 +405,30 @@ class DyBondUpdater(operation.Updater):
         self._replace_reaction(key, spec)
 
     def __getitem__(self, key):
-        return self.specs[key]
+        '''Returns the reaction registered on the type pairs of key, in either order.'''
+        if key in self.specs:
+            return self.specs[key]
+        pairs = self._key_pairs(key)
+        for reaction in self.dybonds:
+            if self._reaction_pairs(reaction) == pairs:
+                return reaction
+        raise KeyError(key)
+
+    def _check_detached(self):
+        '''
+        Checks that the set of reactions may change.
+
+        The C++ updater holds the reactions built at attach, so a change made while
+        attached would not reach the sweep while the checks saw it.
+
+        Raises:
+            RuntimeError: the updater is attached.
+        '''
+        if self._attached:
+            raise RuntimeError(
+                "DyBond: reactions cannot be added or replaced while the updater is "
+                "attached; remove it from the simulation's updaters, change the "
+                "reactions, and add it again")
 
     def append(self, spec):
         '''
@@ -415,6 +440,7 @@ class DyBondUpdater(operation.Updater):
             ValueError: another reaction already covers one of its type pairs, in
                 either order of the two types.
         '''
+        self._check_detached()
         self._check_one_reaction_per_pair(self.dybonds + [spec])
         for (a, b) in spec.names:
             self.specs[(a, b)] = spec
@@ -423,6 +449,22 @@ class DyBondUpdater(operation.Updater):
     def _type_pair(a, b):
         '''Returns the particle-type pair (a, b) as a sorted tuple of names.'''
         return tuple(sorted((str(a), str(b))))
+
+    @classmethod
+    def _reaction_pairs(cls, reaction):
+        '''Returns the set of sorted type pairs a reaction covers.'''
+        return {cls._type_pair(a, b) for (a, b) in reaction.names}
+
+    @classmethod
+    def _key_pairs(cls, key):
+        '''
+        Returns the set of sorted type pairs a key names, expanded as DyBond does.
+
+        key (tuple): two particle types, either of which may be a group of types.
+        '''
+        expanded = SimpleNamespace(names=[])
+        DyBond.add_particles(expanded, *key)
+        return cls._reaction_pairs(expanded)
 
     def _check_one_reaction_per_pair(self, reactions):
         '''
@@ -452,21 +494,27 @@ class DyBondUpdater(operation.Updater):
 
     def _replace_reaction(self, key, spec):
         '''
-        Registers spec under key, replacing the reaction on that type pair.
+        Registers spec under key, replacing the reactions on the key's type pairs.
 
-        key (tuple): the two particle types, in either order.
-        spec (DyBond): the new reaction.
+        key (tuple): the two particle types, in either order; either may be a group.
+        spec (DyBond): the new reaction, covering exactly the pairs the key names.
 
-        A reaction that covers only this pair is replaced and keeps its place in the
-        order of reactions. One that also covers other pairs is not split.
+        Reactions that cover only pairs the key names are replaced; the new one takes
+        the place of the first in the order of reactions. A reaction that also covers
+        other pairs is not split.
 
         Raises:
-            ValueError: a reaction covering this pair and other pairs exists, or spec
-                covers a pair another reaction holds.
+            ValueError: spec covers other pairs than the key names, a reaction covering
+                one of the key's pairs and another pair exists, or spec covers a pair
+                another reaction holds.
         '''
-        pair = self._type_pair(*key)
-        replaced = [r for r in self.dybonds
-                    if {self._type_pair(a, b) for (a, b) in r.names} == {pair}]
+        pairs = self._key_pairs(key)
+        if self._reaction_pairs(spec) != pairs:
+            raise ValueError(
+                f"DyBond: key {key!r} names type pairs {sorted(pairs)}, but the "
+                f"reaction with bond type {spec.name!r} covers "
+                f"{sorted(self._reaction_pairs(spec))}")
+        replaced = [r for r in self.dybonds if self._reaction_pairs(r) <= pairs]
         self._check_one_reaction_per_pair(
             [r for r in self.dybonds if not any(r is old for old in replaced)] + [spec])
         specs = {}
